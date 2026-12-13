@@ -15,31 +15,59 @@ LEVELS = ("PASS", "WARN", "FAIL")
 SHEET = "contact40.jpg"
 COLS, ROWS = 8, 5
 COUNT = COLS * ROWS
-INTRO_SECONDS, OUTRO_SECONDS = 7, 2
-RULES = {
-    "resolution": ("分辨率", "1080×1920，否则 FAIL"),
-    "fps": ("平均帧率", "24 PASS，偏差 ≤1 WARN，其余 FAIL"),
-    "duration": ("容器时长", "正值"),
-    "size": ("文件大小", "非空"),
-    "video_codec": ("视频编码", "可识别"),
-    "audio_codec": ("音频编码", "有音轨且编码可识别"),
-    "sample_rate": ("音频采样率", "正值"),
-    "channels": ("音频声道", "正值"),
-    "loudness": ("综合响度", "距 −14 LUFS ≤1 PASS，≤2.5 WARN，其余 FAIL"),
-    "true_peak": ("真峰值", "> −1 dBTP WARN"),
-    "black": ("黑场", "扣除豁免段后累计 >1 秒 WARN，>3 秒 FAIL"),
-    "silence": ("静音", "非豁免段单段 >1.5 秒 WARN"),
-    "freeze": ("冻结", "单段 >4 秒 WARN"),
-    "contact": ("联系表", "8 列 × 5 行，共 40 格"),
-}
+
+
+def rules(q):
+    resolution = f"{q.expected_width}×{q.expected_height}"
+    fps = f"{q.expected_fps} PASS"
+    loudness = f"{q.target_lufs:g} LUFS"
+    limits = f"≤{q.lufs_tolerance:g} PASS, ≤{q.lufs_warn:g} WARN"
+    peak = f"> {q.true_peak:g} dBTP WARN"
+    if q.lang == "en":
+        return {
+            "resolution": ("Resolution", f"{resolution} required"),
+            "fps": ("Average frame rate", f"{fps}, deviation ≤{q.fps_tolerance:g} WARN, otherwise FAIL"),
+            "duration": ("Container duration", "Positive"),
+            "size": ("File size", "Nonempty"),
+            "video_codec": ("Video codec", "Recognized"),
+            "audio_codec": ("Audio codec", "Audio stream with a recognized codec"),
+            "sample_rate": ("Sample rate", "Positive"),
+            "channels": ("Audio channels", "Positive"),
+            "loudness": ("Integrated loudness", f"Deviation from {loudness} {limits}, otherwise FAIL"),
+            "true_peak": ("True peak", peak),
+            "black": ("Black frames", f"Segments >{q.black_min:g} s, nonexempt total "
+                      f">{q.black_warn:g} s WARN, >{q.black_fail:g} s FAIL"),
+            "silence": ("Silence", f"Nonexempt segment >{q.silence_min:g} s WARN"),
+            "freeze": ("Freeze", f"Segment >{q.freeze_min:g} s WARN"),
+            "contact": ("Contact sheet", "8 columns × 5 rows, 40 frames"),
+        }
+    return {
+        "resolution": ("分辨率", f"{resolution}，否则 FAIL"),
+        "fps": ("平均帧率", f"{fps}，偏差 ≤{q.fps_tolerance:g} WARN，其余 FAIL"),
+        "duration": ("容器时长", "正值"),
+        "size": ("文件大小", "非空"),
+        "video_codec": ("视频编码", "可识别"),
+        "audio_codec": ("音频编码", "有音轨且编码可识别"),
+        "sample_rate": ("音频采样率", "正值"),
+        "channels": ("音频声道", "正值"),
+        "loudness": ("综合响度", f"距 {loudness} {limits}，其余 FAIL"),
+        "true_peak": ("真峰值", peak),
+        "black": ("黑场", f"单段 >{q.black_min:g} 秒，扣除豁免段后累计 "
+                  f">{q.black_warn:g} 秒 WARN，>{q.black_fail:g} 秒 FAIL"),
+        "silence": ("静音", f"非豁免段单段 >{q.silence_min:g} 秒 WARN"),
+        "freeze": ("冻结", f"单段 >{q.freeze_min:g} 秒 WARN"),
+        "contact": ("联系表", "8 列 × 5 行，共 40 格"),
+    }
+
+
 AUDIO = ("audio_codec", "sample_rate", "channels", "loudness", "true_peak", "silence")
 VIDEO = ("resolution", "fps", "video_codec", "black", "freeze", "contact")
 
 
-def run(args):
+def run(args, en=False):
     result = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace")
     if result.returncode:
-        raise ValueError(result.stderr.strip()[-1200:] or f"{args[0]} 执行失败")
+        raise ValueError(result.stderr.strip()[-1200:] or (f"{args[0]} failed" if en else f"{args[0]} 执行失败"))
     return result
 
 
@@ -63,17 +91,18 @@ def positive(value):
     return number if math.isfinite(number) and number > 0 else None
 
 
-def rate(stream):
+def rate(stream, q):
+    en = q.lang == "en"
     for key in ("avg_frame_rate", "r_frame_rate"):
         try:
             fps = Fraction(stream.get(key, "0/0"))
         except (ValueError, ZeroDivisionError):
             continue
         if fps > 0:
-            diff = abs(fps - 24)
-            status = "PASS" if not diff else "WARN" if diff <= 1 else "FAIL"
+            diff = abs(fps - q.expected_fps)
+            status = "PASS" if not diff else "WARN" if diff <= Fraction(str(q.fps_tolerance)) else "FAIL"
             return check(float(fps), f"{float(fps):.6g} fps ({fps})", status, "fps")
-    return check(None, "无法读取帧率", "FAIL")
+    return check(None, ("Frame rate unavailable" if en else "无法读取帧率"), "FAIL")
 
 
 def segments(log, kind, duration, minimum=0):
@@ -97,15 +126,16 @@ def segments(log, kind, duration, minimum=0):
     return spans
 
 
-def interval_check(spans, kind, duration):
+def interval_check(spans, kind, duration, q):
+    en = q.lang == "en"
     counted, excluded = [], []
     for span in spans:
         reason = None
         if kind in ("black", "silence"):
-            if 0 <= span["start"] and span["end"] <= INTRO_SECONDS:
-                reason = "疑似标题卡，不计入累计"
-            elif duration - OUTRO_SECONDS <= span["start"] and span["end"] <= duration:
-                reason = "疑似淡出，不计入累计"
+            if 0 <= span["start"] and span["end"] <= q.intro_seconds:
+                reason = ("Likely title card, excluded" if en else "疑似标题卡，不计入累计")
+            elif duration - q.outro_seconds <= span["start"] and span["end"] <= duration:
+                reason = ("Likely fade-out, excluded" if en else "疑似淡出，不计入累计")
         if reason:
             excluded.append({**span, "status": "PASS", "reason": reason})
         else:
@@ -113,41 +143,48 @@ def interval_check(spans, kind, duration):
 
     total = round(sum(s["duration"] for s in counted), 6)
     if kind == "black":
-        status = "FAIL" if total > 3 else "WARN" if total > 1 else "PASS"
+        status = "FAIL" if total > q.black_fail else "WARN" if total > q.black_warn else "PASS"
     else:
         status = "WARN" if counted else "PASS"
     value = {"segments": counted, "total": total, "count": len(counted)}
-    display = f"{len(counted)} 段，合计 {total:g} 秒"
+    noun = "segment" if len(counted) == 1 else "segments"
+    display = (f"{len(counted)} {noun} totaling {total:g} s"
+        if en else f"{len(counted)} 段，合计 {total:g} 秒")
     if kind in ("black", "silence"):
         value["excluded_segments"] = excluded
-        display = f"计入 {display}，豁免 {len(excluded)} 段"
+        display = (f"Counted {display}, excluded {len(excluded)}"
+            if en else f"计入 {display}，豁免 {len(excluded)} 段")
     return check(value, display, status, "s")
 
 
-def audio_analysis(args, duration, checks):
-    log = run(args + ["-af", "asetpts=PTS-STARTPTS,silencedetect=n=-50dB:d=1.5,"
-                      "loudnorm=I=-14:TP=-1:print_format=json", "-f", "null", "-"]).stderr
-    checks["silence"] = interval_check(segments(log, "silence", duration, 1.5), "silence", duration)
+def audio_analysis(args, duration, checks, q):
+    en = q.lang == "en"
+    # Only pre-normalization measurements are used, independent of the delivery targets.
+    log = run(args + ["-af", f"asetpts=PTS-STARTPTS,silencedetect=n=-50dB:d={q.silence_min:.6f},"
+                      "loudnorm=I=-14:TP=-1:print_format=json", "-f", "null", "-"], en).stderr
+    checks["silence"] = interval_check(segments(log, "silence", duration, q.silence_min),
+                                        "silence", duration, q)
     match = re.search(r'\{\s*"input_i"\s*:[^{}]+\}', log)
     if not match:
-        raise ValueError("未得到 loudnorm 输入测量值")
+        raise ValueError(("Missing loudnorm input measurements" if en else "未得到 loudnorm 输入测量值"))
     data = json.loads(match.group())
     for key, field, unit in (("loudness", "input_i", "LUFS"), ("true_peak", "input_tp", "dBTP")):
         number = float(data[field])
         if number == -math.inf:
             checks[key] = check("-inf", f"−∞ {unit}", "FAIL" if key == "loudness" else "PASS", unit)
         elif not math.isfinite(number):
-            checks[key] = check(None, "测量无效", "FAIL", unit)
+            checks[key] = check(None, ("Invalid measurement" if en else "测量无效"), "FAIL", unit)
         else:
             if key == "loudness":
-                diff = abs(number + 14)
-                status = "PASS" if diff <= 1 else "WARN" if diff <= 2.5 else "FAIL"
+                diff = abs(number - q.target_lufs)
+                status = "PASS" if diff <= q.lufs_tolerance else "WARN" if diff <= q.lufs_warn else "FAIL"
             else:
-                status = "WARN" if number > -1 else "PASS"
+                status = "WARN" if number > q.true_peak else "PASS"
             checks[key] = check(number, f"{number:.2f} {unit}", status, unit)
 
 
-def video_analysis(args, duration, checks, sheet):
+def video_analysis(args, duration, checks, sheet, q):
+    en = q.lang == "en"
     # fps 按最近时间刻度舍入；每格标注其采样区间的中点。
     # 检测在抽帧和缩放之前进行。select 不会提前终止解码。
     filters = [
@@ -155,7 +192,7 @@ def video_analysis(args, duration, checks, sheet):
         "blackdetect=d=0:pic_th=0.98:pix_th=0.10",
         "metadata=mode=print:key=lavfi.black_start",
         "metadata=mode=print:key=lavfi.black_end",
-        "freezedetect=n=-60dB:d=4",
+        f"freezedetect=n=-60dB:d={q.freeze_min:.6f}",
         f"fps={COUNT / duration:.12f}:round=near",
         f"select='lt(n,{COUNT})'",
         "scale=270:480:force_original_aspect_ratio=decrease:force_divisible_by=2",
@@ -165,40 +202,46 @@ def video_analysis(args, duration, checks, sheet):
         "fontsize=18:fontcolor=white:x=9:y=9:box=1:boxcolor=black@0.72:boxborderw=5",
         f"tile={COLS}x{ROWS}:margin=4:padding=4:color=0x202020",
     ]
-    log = run(args + ["-vf", ",".join(filters), "-q:v", "2", "-update", "1", str(sheet)]).stderr
-    checks["black"] = interval_check(segments(log, "black", duration), "black", duration)
-    checks["freeze"] = interval_check(segments(log, "freeze", duration, 4), "freeze", duration)
+    log = run(args + ["-vf", ",".join(filters), "-q:v", "2", "-update", "1", str(sheet)], en).stderr
+    checks["black"] = interval_check(segments(log, "black", duration, q.black_min),
+                                        "black", duration, q)
+    checks["freeze"] = interval_check(segments(log, "freeze", duration, q.freeze_min),
+                                        "freeze", duration, q)
     indices = re.findall(r"\[Parsed_showinfo_[^\]]+\]\s+n:\s*(\d+)\s+pts:", log)
     frames = len(indices)
     if list(map(int, indices)) != list(range(COUNT)) or not sheet.is_file() or not sheet.stat().st_size:
-        raise ValueError(f"联系表帧序列异常，抽到 {frames}/{COUNT} 帧")
+        raise ValueError((f"Invalid contact sheet sequence ({frames}/{COUNT} frames)"
+            if en else f"联系表帧序列异常，抽到 {frames}/{COUNT} 帧"))
     size = sheet.stat().st_size
     checks["contact"] = check({"file": SHEET, "columns": COLS, "rows": ROWS,
                                "frames": frames, "bytes": size},
-                              f"{SHEET}（{frames} 格，{size:,} 字节）")
+                              (f"{SHEET} ({frames} frames, {size:,} bytes)"
+                                  if en else f"{SHEET}（{frames} 格，{size:,} 字节）"))
 
 
-def analyze(source, sheet, checks, errors):
+def analyze(source, sheet, checks, errors, q):
+    en = q.lang == "en"
     if not source.is_file():
-        raise ValueError(f"找不到输入文件 {source}")
+        raise ValueError((f"Input file not found {source}" if en else f"找不到输入文件 {source}"))
     size = source.stat().st_size
-    checks["size"] = check(size, f"{size:,} 字节（{size / 2**20:.2f} MiB）",
+    checks["size"] = check(size, (f"{size:,} bytes ({size / 2**20:.2f} MiB)"
+        if en else f"{size:,} 字节（{size / 2**20:.2f} MiB）"),
                            "PASS" if size else "FAIL", "bytes")
     probe = json.loads(run(["ffprobe", "-v", "error", "-show_format", "-show_streams",
-                            "-of", "json", str(source)]).stdout)
+                            "-of", "json", str(source)], en).stdout)
     duration = positive(probe["format"].get("duration"))
     if duration:
-        checks["duration"] = check(duration, f"{duration:.6f} 秒", unit="s")
+        checks["duration"] = check(duration, (f"{duration:.6f} s" if en else f"{duration:.6f} 秒"), unit="s")
     else:
-        failed(checks, ["duration"], "无法读取容器时长")
+        failed(checks, ["duration"], ("Container duration unavailable" if en else "无法读取容器时长"))
     for kind, keys in (("video", VIDEO), ("audio", AUDIO)):
         stream = next((s for s in probe["streams"] if s.get("codec_type") == kind
                        and not s.get("disposition", {}).get("attached_pic")), None)
         if stream is None:
-            failed(checks, keys, "无视频流" if kind == "video" else "无音频流")
+            failed(checks, keys, ("No video stream" if en else "无视频流") if kind == "video" else ("No audio stream" if en else "无音频流"))
             continue
         codec = stream.get("codec_name")
-        checks[kind + "_codec"] = check(codec, codec or "未知", "PASS" if codec else "FAIL")
+        checks[kind + "_codec"] = check(codec, codec or ("Unknown" if en else "未知"), "PASS" if codec else "FAIL")
         seconds = positive(stream.get("duration")) or duration
         args = ["ffmpeg", "-hide_banner", "-nostdin", "-nostats", "-xerror"]
         # 拼接成片会交替出现 yuv420p 与 yuvj420p。重建滤镜会清空
@@ -210,84 +253,139 @@ def analyze(source, sheet, checks, errors):
             if kind == "video":
                 w, h = stream["width"], stream["height"]
                 checks["resolution"] = check({"width": w, "height": h}, f"{w}×{h}",
-                                             "PASS" if (w, h) == (1080, 1920) else "FAIL")
-                checks["fps"] = rate(stream)
+                                             "PASS" if (w, h) == (q.expected_width, q.expected_height) else "FAIL")
+                checks["fps"] = rate(stream, q)
                 if seconds:
-                    video_analysis(args, seconds, checks, sheet)
+                    video_analysis(args, seconds, checks, sheet, q)
             else:
-                for key, unit in (("sample_rate", "Hz"), ("channels", "声道")):
+                for key, unit in (("sample_rate", "Hz"), ("channels", ("channels" if en else "声道"))):
                     if positive(stream.get(key)):
                         n = int(stream[key])
-                        checks[key] = check(n, f"{n} {unit}", unit=unit)
+                        label = "channel" if en and key == "channels" and n == 1 else unit
+                        checks[key] = check(n, f"{n} {label}", unit=unit)
                 if seconds:
-                    audio_analysis(args, seconds, checks)
+                    audio_analysis(args, seconds, checks, q)
         except (OSError, ValueError, KeyError) as exc:
             errors.append(f"{kind} / {exc}")
-        failed(checks, keys, "无法获得实测值")
+        failed(checks, keys, ("Measurement unavailable" if en else "无法获得实测值"))
 
 
-def markdown(report):
-    lines = ["# Video QC report", "", f"**总评 {report['overall']}**",
-             "", f"输入文件 `{report['input']}`", "",
-             "| 检查项 | 结论 | 实测 | 判定条件 |", "|---|---|---|---|"]
+def markdown(report, q):
+    criteria = rules(q)
+    en = q.lang == "en"
+    lines = ["# Video QC report", "", (f"**Overall {report['overall']}**"
+        if en else f"**总评 {report['overall']}**"),
+             "", (f"Input file `{report['input']}`"
+                 if en else f"输入文件 `{report['input']}`"), "",
+             ("| Check | Result | Measurement | Criteria |"
+                 if en else "| 检查项 | 结论 | 实测 | 判定条件 |"), "|---|---|---|---|"]
     for key, item in report["checks"].items():
-        label, rule = RULES[key]
+        label, rule = criteria[key]
         lines.append(f"| {label} | {item['status']} | {item['display']} | {rule} |")
-    lines += ["", "## 时间段", "", "各轨道从首帧起计，单位为秒。仅列出超过阈值的静音和冻结。",
-              f"黑场和静音完整落在片头前 {INTRO_SECONDS} 秒或片尾最后 {OUTRO_SECONDS} 秒内时豁免，"
-              "跨界段按整段计入。冻结不豁免。"]
+    lines += ["", ("## Intervals" if en else "## 时间段"), "",
+              ("Times are in seconds from the first frame of each stream. "
+               "Only intervals above the duration thresholds are listed."
+               if en else "各轨道从首帧起计，单位为秒。仅列出超过阈值的静音和冻结。"),
+              (f"Black and silent intervals entirely within the first {q.intro_seconds:g} s or "
+               f"last {q.outro_seconds:g} s are exempt. Intervals crossing a boundary count in "
+               "full. Freezes are never exempt."
+                  if en else f"黑场和静音完整落在片头前 {q.intro_seconds:g} 秒或片尾最后 {q.outro_seconds:g} 秒内时豁免，"
+              "跨界段按整段计入。冻结不豁免。")]
     for key in ("black", "silence", "freeze"):
         item = report["checks"][key]
-        lines += ["", f"### {RULES[key][0]}", ""]
+        lines += ["", f"### {criteria[key][0]}", ""]
         value = item["value"] or {}
         spans = value.get("segments", []) + value.get("excluded_segments", [])
         if not spans:
             lines.append(item["display"])
             continue
-        lines += ["| 开始 | 结束 | 时长 | 说明 |", "|---:|---:|---:|---|"]
+        lines += [("| Start | End | Duration | Note |"
+            if en else "| 开始 | 结束 | 时长 | 说明 |"), "|---:|---:|---:|---|"]
         for span in sorted(spans, key=lambda s: s["start"]):
-            note = f"{span['status']}，{span['reason']}" if "reason" in span else "计入判定"
+            note = (f"{span['status']}, {span['reason']}"
+                if en else f"{span['status']}，{span['reason']}") if "reason" in span else ("Counted" if en else "计入判定")
             lines.append("| {start:.6f} | {end:.6f} | {duration:.6f} | {note} |".format(**span, note=note))
     if report["checks"]["contact"]["status"] == "PASS":
-        lines += ["", "## 40 格联系表", "", f"![联系表]({SHEET})"]
+        lines += ["", ("## 40-frame contact sheet" if en else "## 40 格联系表"), "", (f"![Contact sheet]({SHEET})" if en else f"![联系表]({SHEET})")]
     if report["errors"]:
-        lines += ["", "## 运行错误", "", "~~~", *report["errors"], "~~~"]
+        lines += ["", ("## Errors" if en else "## 运行错误"), "", "~~~", *report["errors"], "~~~"]
     return "\n".join(lines) + "\n"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def frame_rate(value):
+    try:
+        return Fraction(value)
+    except (ValueError, ZeroDivisionError) as exc:
+        raise argparse.ArgumentTypeError("expected a decimal or fraction") from exc
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("mp4", type=Path, help="local MP4 file")
-    parser.add_argument("--out", type=Path, help="report directory (default ./<stem>-qc)")
-    args = parser.parse_args()
+    parser.add_argument("--out", type=Path, help="report directory (omit for ./<stem>-qc)")
+    parser.add_argument("--lang", choices=("zh", "en"), default="zh", help="report language")
+    parser.add_argument("--expected-width", type=int, default=1080, help="required width in pixels")
+    parser.add_argument("--expected-height", type=int, default=1920, help="required height in pixels")
+    parser.add_argument("--expected-fps", type=frame_rate, default=24, help="exact rate, decimal or fraction")
+    parser.add_argument("--fps-tolerance", type=float, default=1, help="maximum WARN deviation in fps")
+    parser.add_argument("--target-lufs", type=float, default=-14, help="integrated loudness target")
+    parser.add_argument("--lufs-tolerance", type=float, default=1, help="maximum PASS deviation in LU")
+    parser.add_argument("--lufs-warn", type=float, default=2.5, help="maximum WARN deviation in LU")
+    parser.add_argument("--true-peak", type=float, default=-1, help="peak ceiling in dBTP")
+    parser.add_argument("--intro-seconds", type=float, default=7, help="opening exemption in seconds")
+    parser.add_argument("--outro-seconds", type=float, default=2, help="closing exemption in seconds")
+    parser.add_argument("--black-min", type=float, default=0, help="count black segments longer than this many seconds")
+    parser.add_argument("--black-warn", type=float, default=1, help="WARN above this total black time in seconds")
+    parser.add_argument("--black-fail", type=float, default=3, help="FAIL above this total black time in seconds")
+    parser.add_argument("--freeze-min", type=float, default=4, help="WARN above this freeze duration in seconds")
+    parser.add_argument("--silence-min", type=float, default=1.5, help="WARN above this silence duration in seconds")
+    args = parser.parse_args(argv)
+    for name, value in vars(args).items():
+        flag = "--" + name.replace("_", "-")
+        if isinstance(value, float) and not math.isfinite(value):
+            parser.error(f"{flag} must be finite")
+        if name.startswith("expected_") and value <= 0:
+            parser.error(f"{flag} must be positive")
+        if isinstance(value, float) and name not in ("target_lufs", "true_peak") and value < 0:
+            parser.error(f"{flag} must be nonnegative")
+    if args.black_warn > args.black_fail or args.lufs_tolerance > args.lufs_warn:
+        parser.error("require --black-warn <= --black-fail and --lufs-tolerance <= --lufs-warn")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    en = args.lang == "en"
+    criteria = rules(args)
     source = args.mp4.resolve()
     out = (args.out or Path(f"{args.mp4.stem}-qc")).resolve()
     out.mkdir(parents=True, exist_ok=True)
     if source in (out / name for name in (SHEET, "report.md", "report.json")):
-        parser.error("输入与输出文件重名")
+        parser.error(("Input and output filenames conflict" if en else "输入与输出文件重名"))
     checks, errors = {}, []
     with TemporaryDirectory(dir=out) as work:
         temp = Path(work)
         try:
-            analyze(source, temp / SHEET, checks, errors)
+            analyze(source, temp / SHEET, checks, errors, args)
         except (OSError, ValueError, KeyError) as exc:
             errors.append(str(exc))
-            failed(checks, RULES, "未完成检测")
+            failed(checks, criteria, ("Check incomplete" if en else "未完成检测"))
         code = max(LEVELS.index(item["status"]) for item in checks.values())
         report = {"input": str(source), "overall": LEVELS[code], "exit_code": code,
-                  "checks": {k: checks[k] for k in RULES}, "errors": errors}
+                  "checks": {k: checks[k] for k in criteria}, "errors": errors}
         (temp / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2,
                                                     allow_nan=False) + "\n", encoding="utf-8")
-        (temp / "report.md").write_text(markdown(report), encoding="utf-8")
+        (temp / "report.md").write_text(markdown(report, args), encoding="utf-8")
         if checks["contact"]["status"] == "PASS":
             (temp / SHEET).replace(out / SHEET)
         for name in ("report.md", "report.json"):
             (temp / name).replace(out / name)
     for key, item in report["checks"].items():
-        print(f"{item['status']:4}  {RULES[key][0]}  {item['display']}")
+        print(f"{item['status']:4}  {criteria[key][0]}  {item['display']}")
     for error in errors:
         print(error, file=sys.stderr)
-    print(f"总评 {LEVELS[code]}  {out / 'report.md'}")
+    print((f"Overall {LEVELS[code]}  {out / 'report.md'}"
+        if en else f"总评 {LEVELS[code]}  {out / 'report.md'}"))
     return code
 
 
