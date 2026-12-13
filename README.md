@@ -4,15 +4,16 @@
 
 [简体中文](README.zh-CN.md)
 
-Three local checks for AI-generated vertical short dramas and motion comics (manhua). Budget narration before text-to-speech (TTS), check subtitles before compositing and inspect the final export before publishing.
+Four local checks for AI-generated vertical short dramas and motion comics (manhua). Review a script, budget narration before text-to-speech (TTS), check subtitles before compositing and inspect the final export before publishing.
 
 Built for and used in a real AI short-drama production pipeline publishing finished episodes; extracted and generalized for public use.
 
 ## Quick start
 
-Use Python 3.10+ with the standard library. Install FFmpeg with ffprobe on PATH. Both timing tools use ffprobe, and video QC also runs ffmpeg. Run from the repository root.
+Script Doctor runs offline with just Python 3.10+ and the standard library. For the other checks, install FFmpeg on PATH. Narration and subtitle checks use ffprobe, and video QC also runs ffmpeg. Run from the repository root.
 
 ```sh
+python3 tools/script_doctor.py examples/script_doctor_demo.txt
 python3 tools/narration_estimate.py 2 --base examples --target 5
 python3 tools/subtitle_check.py 1 --base examples
 python3 tools/video_qc.py --help
@@ -20,9 +21,25 @@ python3 tools/video_qc.py --help
 
 Everything in examples is synthetic. Episode 1 pairs two tones with a three-second blue placeholder for timing tests. Episode 2 has only a script. Expect about 1.38 seconds for episode 2 and PASS for episode 1 subtitles. The tiny silent video will fail delivery checks.
 
+## Script Doctor
+
+Supply a UTF-8 Chinese script with one sentence per line. The tool skips blank lines, Markdown headings (`#`) and metadata bullets (`- `), strips optional numbering and counts the remaining sentences from 1. Leave a space after a numbered period before a digit, as in `1. 3.5米。`, to preserve decimals.
+
+- **Dialogue and exposition** are percentages of sentences. Quotes and speech cues such as `问：` mark dialogue. Other lines with time, place, sequence or quantity cues count as exposition unless they also contain action, emotion, conflict, turn or choice keywords.
+- **Conflict, turns and active choices** are hits per 100 sentences. Each sentence counts once per category. The report checks the first 10 sentences for a hook (conflict, turn, suspense or an anomaly), flags runs of at least 30 sentences without conflict or turn keywords and summarizes every 50 sentences.
+- **Length and repetition** include a rough duration at 3.19 non-whitespace characters per second, sentences over 45 characters, recurring four-character phrases and repeated two-character openings. Use `--help` for thresholds and other settings.
+
+These heuristics can produce false positives and miss cues. They cannot replace literary judgment. In the demo, sentences 10–40 have no conflict or turn keywords, even as the lights drift toward the reef in sentence 36. Both report languages use Chinese keywords.
+
+Markdown goes to stdout by default. Use `--out` for a Markdown file and `--json` for JSON on stdout. They can be combined.
+
+```sh
+python3 tools/script_doctor.py examples/script_doctor_demo.txt --lang en --segment-size 10 --out review.md --json
+```
+
 ## Prepare a project
 
-Both timing tools take an episode number and default to the current directory as --base. Follow this layout for episode 1, using at least two digits for episodes and three for audio files.
+The narration and subtitle tools take an episode number and default to the current directory as `--base`. Follow this layout for episode 1, using at least two digits for episodes and three for audio files.
 
 ```text
 work_ep01/shots.json
@@ -51,8 +68,8 @@ Override any of these defaults on `video_qc.py`. For example, use `python3 tools
 
 ## Reports
 
-All three tools accept `--lang zh` (default) or `--lang en` for console messages, Markdown and human-readable JSON values. JSON keys and source text stay unchanged.
+All four tools accept `--lang zh` (default) or `--lang en` for reports. JSON keys and source text stay unchanged. Script Doctor returns 0 after analysis, even for a hook warning, and 2 on error.
 
-Use --out to select a separate directory per run outside episode folders. Defaults are `reports/<tool>/epNN` for timing and `<stem>-qc` for video. Reruns replace report.md and report.json. JSON includes per-shot estimates, subtitle issues or video measurements depending on the tool. Reports can contain script text and local paths. Exit codes are 0 for success, 1 for warnings or over-budget narration and 2 for failure or invalid input.
+For narration, subtitles and video, use `--out` to select a separate directory per run outside episode folders. Defaults are `reports/<tool>/epNN` for timing and `<stem>-qc` for video. Reruns replace report.md and report.json. JSON includes per-shot estimates, subtitle issues or video measurements depending on the tool. Reports can contain script text and local paths. Exit codes are 0 for success, 1 for warnings or over-budget narration and 2 for failure or invalid input.
 
 See [contributing](CONTRIBUTING.md) for tests. MIT licensed.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 (2026-12-14)
+
+- Add Script Doctor for offline review of Chinese scripts. It flags dialogue, exposition, conflict, turns, active choices, opening hooks, long sentences and repetition, with configurable thresholds and segment summaries.
+- Include a synthetic script and examples for Chinese and English Markdown reports and JSON output.
+
 ## 0.2.0 (2026-12-13)
 
 - All three tools support English reports and console messages with `--lang en`. Chinese remains the default.
