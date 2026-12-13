@@ -1,0 +1,28 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Smoke-test examples (zh + en)
+        run: |
+          python tools/narration_estimate.py 2 --base examples --target 5 --lang en --out /tmp/narration-en
+          python tools/subtitle_check.py 1 --base examples --lang en --out /tmp/subtitle-en
+          python tools/video_qc.py --help

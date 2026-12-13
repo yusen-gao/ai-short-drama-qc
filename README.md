@@ -1,5 +1,7 @@
 # ai-short-drama-qc
 
+[![tests](https://github.com/yusen-gao/ai-short-drama-qc/actions/workflows/tests.yml/badge.svg)](https://github.com/yusen-gao/ai-short-drama-qc/actions/workflows/tests.yml)
+
 [简体中文](README.zh-CN.md)
 
 Three local checks for AI-generated vertical short dramas and motion comics (manhua). Budget narration before text-to-speech (TTS), check subtitles before compositing and inspect the final export before publishing.

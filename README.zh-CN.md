@@ -1,5 +1,7 @@
 # ai-short-drama-qc
 
+[![tests](https://github.com/yusen-gao/ai-short-drama-qc/actions/workflows/tests.yml/badge.svg)](https://github.com/yusen-gao/ai-short-drama-qc/actions/workflows/tests.yml)
+
 [English](README.md)
 
 面向 AI 竖屏短剧和动态漫的本地质检工具。合成旁白前估时，合成画面前核对字幕，发布前检查成片。
