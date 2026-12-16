@@ -19,10 +19,15 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install image tools
+        run: python -m pip install ".[images]"
       - name: Run tests
         run: python -m unittest discover -s tests -v
       - name: Smoke-test examples (zh + en)
         run: |
-          python tools/narration_estimate.py 2 --base examples --target 5 --lang en --out /tmp/narration-en
-          python tools/subtitle_check.py 1 --base examples --lang en --out /tmp/subtitle-en
+          python tools/narration_estimate.py 2 --base examples --target 5 --lang en --out reports/narration-en
+          python tools/subtitle_check.py 1 --base examples --lang en --out reports/subtitle-en
           python tools/video_qc.py --help
+          python tools/episode_qc_gate.py --help
+          python tools/image_defect_screen.py prepare --source examples/stills --out reports/visual
+          python tools/image_defect_screen.py prepare --source examples/stills --script examples/semantic-input.json --out reports/semantic --lang en

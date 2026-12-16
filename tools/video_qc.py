@@ -270,10 +270,10 @@ def analyze(source, sheet, checks, errors, q):
         failed(checks, keys, ("Measurement unavailable" if en else "无法获得实测值"))
 
 
-def markdown(report, q):
-    criteria = rules(q)
+def markdown(report, q, criteria=None, title="Video QC report"):
+    criteria = criteria or rules(q)
     en = q.lang == "en"
-    lines = ["# Video QC report", "", (f"**Overall {report['overall']}**"
+    lines = [f"# {title}", "", (f"**Overall {report['overall']}**"
         if en else f"**总评 {report['overall']}**"),
              "", (f"Input file `{report['input']}`"
                  if en else f"输入文件 `{report['input']}`"), "",
@@ -319,10 +319,10 @@ def frame_rate(value):
         raise argparse.ArgumentTypeError("expected a decimal or fraction") from exc
 
 
-def parse_args(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+def make_parser(description=__doc__, suffix="qc"):
+    parser = argparse.ArgumentParser(description=description, formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("mp4", type=Path, help="local MP4 file")
-    parser.add_argument("--out", type=Path, help="report directory (omit for ./<stem>-qc)")
+    parser.add_argument("--out", type=Path, help=f"report directory (omit for ./<stem>-{suffix})")
     parser.add_argument("--lang", choices=("zh", "en"), default="zh", help="report language")
     parser.add_argument("--expected-width", type=int, default=1080, help="required width in pixels")
     parser.add_argument("--expected-height", type=int, default=1920, help="required height in pixels")
@@ -339,6 +339,11 @@ def parse_args(argv=None):
     parser.add_argument("--black-fail", type=float, default=3, help="FAIL above this total black time in seconds")
     parser.add_argument("--freeze-min", type=float, default=4, help="WARN above this freeze duration in seconds")
     parser.add_argument("--silence-min", type=float, default=1.5, help="WARN above this silence duration in seconds")
+    return parser
+
+
+def parse_args(argv=None, parser=None):
+    parser = parser or make_parser()
     args = parser.parse_args(argv)
     for name, value in vars(args).items():
         flag = "--" + name.replace("_", "-")
@@ -353,6 +358,41 @@ def parse_args(argv=None):
     return args
 
 
+def build_report(args, temp):
+    source = args.mp4.resolve()
+    criteria = rules(args)
+    checks, errors = {}, []
+    try:
+        analyze(source, temp / SHEET, checks, errors, args)
+    except (OSError, ValueError, KeyError) as exc:
+        errors.append(str(exc))
+        failed(checks, criteria, "Check incomplete" if args.lang == "en" else "未完成检测")
+    code = max(LEVELS.index(item["status"]) for item in checks.values())
+    return {"input": str(source), "overall": LEVELS[code], "exit_code": code,
+            "checks": {k: checks[k] for k in criteria}, "errors": errors}
+
+
+def write_report(report, md, temp, out, files=()):
+    (temp / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2,
+                                                allow_nan=False) + "\n", encoding="utf-8")
+    (temp / "report.md").write_text(md, encoding="utf-8")
+    if report["checks"]["contact"]["status"] == "PASS":
+        (temp / SHEET).replace(out / SHEET)
+    for name in (*files, "report.md", "report.json"):
+        (temp / name).replace(out / name)
+
+
+def print_report(report, criteria, out, en):
+    code = report["exit_code"]
+    for key, item in report["checks"].items():
+        print(f"{item['status']:4}  {criteria[key][0]}  {item['display']}")
+    for error in report["errors"]:
+        print(error, file=sys.stderr)
+    print((f"Overall {LEVELS[code]}  {out / 'report.md'}"
+        if en else f"总评 {LEVELS[code]}  {out / 'report.md'}"))
+    return code
+
+
 def main(argv=None):
     args = parse_args(argv)
     en = args.lang == "en"
@@ -362,31 +402,11 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     if source in (out / name for name in (SHEET, "report.md", "report.json")):
         parser.error(("Input and output filenames conflict" if en else "输入与输出文件重名"))
-    checks, errors = {}, []
     with TemporaryDirectory(dir=out) as work:
         temp = Path(work)
-        try:
-            analyze(source, temp / SHEET, checks, errors, args)
-        except (OSError, ValueError, KeyError) as exc:
-            errors.append(str(exc))
-            failed(checks, criteria, ("Check incomplete" if en else "未完成检测"))
-        code = max(LEVELS.index(item["status"]) for item in checks.values())
-        report = {"input": str(source), "overall": LEVELS[code], "exit_code": code,
-                  "checks": {k: checks[k] for k in criteria}, "errors": errors}
-        (temp / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2,
-                                                    allow_nan=False) + "\n", encoding="utf-8")
-        (temp / "report.md").write_text(markdown(report, args), encoding="utf-8")
-        if checks["contact"]["status"] == "PASS":
-            (temp / SHEET).replace(out / SHEET)
-        for name in ("report.md", "report.json"):
-            (temp / name).replace(out / name)
-    for key, item in report["checks"].items():
-        print(f"{item['status']:4}  {criteria[key][0]}  {item['display']}")
-    for error in errors:
-        print(error, file=sys.stderr)
-    print((f"Overall {LEVELS[code]}  {out / 'report.md'}"
-        if en else f"总评 {LEVELS[code]}  {out / 'report.md'}"))
-    return code
+        report = build_report(args, temp)
+        write_report(report, markdown(report, args), temp, out)
+    return print_report(report, criteria, out, en)
 
 
 if __name__ == "__main__":

@@ -1,22 +1,25 @@
 # ai-short-drama-qc
 
-[![tests](https://github.com/yusen-gao/ai-short-drama-qc/actions/workflows/tests.yml/badge.svg)](https://github.com/yusen-gao/ai-short-drama-qc/actions/workflows/tests.yml)
+[测试工作流](.github/workflows/tests.yml)
 
 [English](README.md)
 
-面向 AI 竖屏短剧和动态漫的四个本地质检工具。先做剧本体检，合成旁白前估时，合成画面前核对字幕，发布前检查成片。
+面向 AI 竖屏短剧和动态漫的六个本地质检工具，覆盖剧本体检、旁白估时、图片筛查、字幕核对、成片质检和发布前的整集检查。
 
 本工具为实际发布成片的 AI 短剧制作流程开发并投入使用，现提取并通用化，供公众使用。
 
 ## 快速开始
 
-剧本体检只需 Python 3.10+ 标准库，可离线运行。使用其他工具时，请将 FFmpeg 加入 PATH。旁白估时和字幕检查调用 ffprobe，成片质检还需要 ffmpeg。在仓库根目录运行以下命令。
+在仓库根目录使用 Python 3.10+。剧本体检只需标准库。旁白估时和字幕检查需要 PATH 中的 ffprobe，成片质检和整集质检门还需要带 drawtext 的 ffmpeg。图片筛查和整集质检门需要 Pillow，可在虚拟环境中用以下第一条命令安装。
 
 ```sh
+python3 -m pip install ".[images]"
 python3 tools/script_doctor.py examples/script_doctor_demo.txt
 python3 tools/narration_estimate.py 2 --base examples --target 5
 python3 tools/subtitle_check.py 1 --base examples
 python3 tools/video_qc.py --help
+python3 tools/episode_qc_gate.py --help
+python3 tools/image_defect_screen.py --help
 ```
 
 样例全部为合成数据。第一集用两段纯音和三秒蓝屏模拟时长，第二集只有脚本。第二集预计约 1.38 秒，第一集字幕应通过。蓝屏视频尺寸小且没有音轨，无法通过成片质检。
@@ -66,9 +69,57 @@ ep01-final.mp4
 | `--black-min`、`--black-warn`、`--black-fail` | 0、1、3 | 仅计入超过最短时长的黑场，扣除豁免段后累计超过对应阈值则警告或失败，单位为秒。 |
 | `--freeze-min`、`--silence-min` | 4、1.5 | 单段冻结或未豁免静音超过对应秒数则警告。 |
 
+## 整集质检门
+
+```sh
+python3 tools/episode_qc_gate.py examples/ep01-final.mp4 --images examples/stills --cover examples/stills/panel-1.png --expect-subtitles --out reports/gate
+```
+
+示例视频尺寸小、无音轨、无字幕，预期退出码为 2。检查自己的成片时，质检门会对全片应用[视频质检阈值](#视频质检阈值)，再把以下检查写入 `<文件名主体>-gate` 或 `--out` 下的 `report.md` 和 `report.json`。未提供的可选项标为 SKIP，总评取最严重的结果。
+
+- **音频削波**统计所有声道中绝对值 ≥0.999 的解码 PCM 样本。有削波即警告，占比 ≥0.01%（`--clip-percent`）或任一声道连续削波 ≥10 毫秒（`--clip-ms`）则失败。
+- **重复图与画面**检查 `--images` 目录。SHA-256 相同或 64 位 dHash 汉明距离 ≤5 位（`--dup-threshold`）则警告。视频比对跳过相邻采样帧，实际间隔须超过 6 秒（`--dup-min-gap`）。纯色背景和有意回切也可能命中，按 `checks.images.value.pairs` 和 `checks.frames.value.pairs` 的文件名或时间戳复核。
+- **字幕烧录**从画面顶部向下取高度的 78% 至 90%（`--subtitle-band 0.78,0.90`），最多检查 20 处。若至少 0.5% 的像素在 3×3 邻域中灰度极差 ≥80，则疑似有字幕。全部未检出时警告，指定 `--expect-subtitles` 时失败。高对比边缘可能误报，请复核 `subtitle-strip.jpg`。可用 `--subtitle-text lines.txt` 提供 UTF-8 字幕，每行一条。Tesseract（eng 或 chi_sim）识别后忽略大小写、空白和标点，与任一行匹配即可，失配则警告。未安装时跳过 OCR，无法据此判断同步。
+- **封面安全区**要求尺寸与 `--expected-width`、`--expected-height` 一致。对照 `grid-preview.jpg` 的居中 3:4 裁切和 `safe-area.jpg` 的框线，人工确认标题完整。
+
+附加视频检查默认每 2 秒抽一帧（`--frame-interval`），最多 600 帧（`--max-frames`）。抽帧与连续削波统计均从片头开始，范围取片长、`--sample-seconds`、间隔乘帧数上限、一小时中的最小值。
+
+## 图片缺陷筛查
+
+由审查者离线逐图判断。对同一目录顶层的 PNG、JPEG、WebP 静帧做两轮独立筛查，分别使用空输出目录。完成两轮判读后再看真值或另一轮的结论。
+
+```sh
+python3 tools/image_defect_screen.py prepare --source examples/stills --out reports/visual
+python3 tools/image_defect_screen.py prepare --source examples/stills --script examples/semantic-input.json --out reports/semantic
+```
+
+1. 按从左到右、从上到下的顺序看完每格。`sheets/` 内每张 JPEG 都配有同名 UTF-8 JSON 数组，按格子顺序记录完整文件名。放不下的标签只显示格号。可用 `--cols`、`--rows`、`--width`、`--height` 调整网格。
+2. **视觉初筛**默认 4×4，每图只选一个最明显的类型。可选手部畸形 `hands`、脸崩 `face`、肢体畸形 `limbs`、性别年龄明显错位 `age_gender`、主体异常 `subject`、文字乱码 `text` 或构图崩坏 `composition`。正常遮挡、背景虚化或表情僵硬本身不计。
+3. **语义对照**默认 10×4，逐格对照剧本原句，结合人物设定和定妆图复核。[剧本数组](examples/semantic-input.json) 每图一条，必填 `file` 和非空 `sentence`，可附 `ep`、`line`、`speaker`、`characters`、`scene`。检查人物身份、年龄或性别错位 `character`，主体缺失或动作相反 `action`，道具场景不符 `prop_scene`，数量关系错位 `count_relation`。对白允许只拍一方，纯视觉瑕疵留给第一轮。
+4. 编辑 `reviews/sheet-*.json` 的 `decisions`。没看过的保留 `pending`，通过的填 `ok`，疑点填 `suspect`。有疑点的轮次运行 `zoom` 生成放大表，细节请打开原图确认。实际放大过的图即使通过也将 `enlarged` 改成 true。视觉候选必须放大复核。
+
+```sh
+python3 tools/image_defect_screen.py zoom --source examples/stills --script examples/semantic-input.json --out reports/semantic
+```
+
+示例两图视觉上均可通过。语义轮先将第二格标疑再放大。复核后把所有疑点改成 `ok` 或 `candidate`。候选须给出一个主类型、0 到 1 的数值置信度和理由。语义理由须完整引用剧本原句并说明画面差异。
+
+```json
+{"file":"panel-2.png","status":"candidate","enlarged":true,"type":"count_relation","confidence":0.95,"reason":"剧本写的是 Only one blue light remains. 画面却亮着两盏蓝灯。"}
+```
+
+```sh
+python3 tools/image_defect_screen.py merge --source examples/stills --out reports/visual
+python3 tools/image_defect_screen.py merge --source examples/stills --script examples/semantic-input.json --out reports/semantic --visual reports/visual
+```
+
+合并会核验原图哈希、逐表文件名、剧本内容及每图唯一且已完成的判断。每轮生成全量 `reviewed.json`、仅含文件名、类型、置信度与理由的 `candidates.json`，以及 `report.md` 与 `report.json`。指定 `--visual` 还会生成 `union.json`，按文件名去重并按最高置信度降序排列。制表、放大成功或无候选返回 0，有候选待复核返回 1，未完成或输入无效返回 2。
+
+置信度为主观判断。优先复核高分（≥0.85），再看中分（≥0.70 且 <0.85）和低分（<0.70）。网格易漏细节。若有真值，合并时可加 `--truth labels.json`，传入缺陷文件名组成的无重复 JSON 数组。召回率为命中数除以真值缺陷数，精确率为命中数除以候选数。分母为零时写 null。真值不完整可能低估精确率。
+
 ## 报告
 
-四个工具均可用 `--lang zh`（默认）或 `--lang en` 选择报告语言。JSON 键名和输入原文保持不变。剧本体检完成分析后返回 0，即使开头钩子有警告也一样，出错时返回 2。
+六个工具均可用 `--lang zh`（默认）或 `--lang en` 选择报告语言。JSON 键名和输入原文保持不变。剧本体检完成分析后返回 0，即使开头钩子有警告也一样，出错时返回 2。
 
 旁白估时、字幕检查和成片质检用 `--out` 指定分集素材文件夹之外的独立输出目录。旁白估时和字幕检查默认写到 `reports/<工具名>/epNN`，成片质检默认写到 `<文件名主体>-qc`。重复运行会替换 report.md 和 report.json，分别供阅读和程序处理，包含逐镜预测、字幕问题或视频实测值，也可能含本地路径和原文。退出码 0 表示通过，1 表示警告或旁白超时，2 表示失败或输入错误。
 

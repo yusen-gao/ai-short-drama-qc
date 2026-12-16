@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0 (2026-12-16)
+
+- Add an episode QC gate that combines full video checks with per-channel clipping, duplicate stills and sampled frames, burned-in subtitle previews and a centered 3:4 cover guide.
+- Add visual and script-based image screening with labeled contact sheets, enlarged review, coverage checks, confidence rankings and optional precision and recall against supplied labels.
+- Both tools use the optional Pillow extra and support Chinese and English reports. CI runs synthetic image and video tests.
+
 ## 0.3.0 (2026-12-14)
 
 - Add Script Doctor for offline review of Chinese scripts. It flags dialogue, exposition, conflict, turns, active choices, opening hooks, long sentences and repetition, with configurable thresholds and segment summaries.

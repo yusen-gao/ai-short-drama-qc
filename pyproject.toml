@@ -1,5 +1,8 @@
 [project]
 name = "ai-short-drama-qc"
-version = "0.3.0"
+version = "0.4.0"
 requires-python = ">=3.10"
 dependencies = []
+
+[project.optional-dependencies]
+images = ["Pillow>=9.2"]
