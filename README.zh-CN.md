@@ -4,13 +4,15 @@
 
 [English](README.md)
 
-面向 AI 竖屏短剧和动态漫的六个本地质检工具，覆盖剧本体检、旁白估时、图片筛查、字幕核对、成片质检和发布前的整集检查。
+面向 AI 竖屏短剧和动态漫的八个本地工具，覆盖剧本体检、旁白估时、图片筛查、字幕核对、成片与整集检查、参考视频分析和本地工具离线回归。
+
+0.5.0 为尚未发布的候选版本。
 
 本工具为实际发布成片的 AI 短剧制作流程开发并投入使用，现提取并通用化，供公众使用。
 
 ## 快速开始
 
-在仓库根目录使用 Python 3.10+。剧本体检只需标准库。旁白估时和字幕检查需要 PATH 中的 ffprobe，成片质检和整集质检门还需要带 drawtext 的 ffmpeg。图片筛查和整集质检门需要 Pillow，可在虚拟环境中用以下第一条命令安装。
+在仓库根目录使用 Python 3.10+。剧本体检和离线回归只需标准库。旁白估时和字幕检查需要 PATH 中的 ffprobe，成片质检和整集质检门还需要带 drawtext 的 ffmpeg。参考视频分析需要 ffmpeg/ffprobe。图片筛查、整集质检门和参考视频分析需要 Pillow，可在虚拟环境中用以下第一条命令安装。离线回归需要支持进程组和信号的 Linux/POSIX 环境。
 
 ```sh
 python3 -m pip install ".[images]"
@@ -20,6 +22,8 @@ python3 tools/subtitle_check.py 1 --base examples
 python3 tools/video_qc.py --help
 python3 tools/episode_qc_gate.py --help
 python3 tools/image_defect_screen.py --help
+python3 tools/benchmark_deconstruct.py --help
+python3 tools/tool_regression.py --help
 ```
 
 样例全部为合成数据。第一集用两段纯音和三秒蓝屏模拟时长，第二集只有脚本。第二集预计约 1.38 秒，第一集字幕应通过。蓝屏视频尺寸小且没有音轨，无法通过成片质检。
@@ -117,9 +121,50 @@ python3 tools/image_defect_screen.py merge --source examples/stills --script exa
 
 置信度为主观判断。优先复核高分（≥0.85），再看中分（≥0.70 且 <0.85）和低分（<0.70）。网格易漏细节。若有真值，合并时可加 `--truth labels.json`，传入缺陷文件名组成的无重复 JSON 数组。召回率为命中数除以真值缺陷数，精确率为命中数除以候选数。分母为零时写 null。真值不完整可能低估精确率。
 
+## 参考视频分析
+
+分析本地参考视频，不下载媒体，也不调用语音识别服务：
+
+```sh
+python3 tools/benchmark_deconstruct.py examples/ep01-final.mp4 --output-dir reports/reference
+python3 tools/benchmark_deconstruct.py reference.mp4 --transcript captions.srt --manual manual.json --output-dir reports/reference
+```
+
+输出目录默认 `analysis-output`，包含 `report.md`、`report.json` 和 `contact.jpg`，重复运行会替换这些产物，输入文件只读。合成蓝屏样例没有音轨或有意义的切点。自己的视频可附 UTF-8 SRT，或 JSON 数组，如 `[{"start":0,"end":3,"text":"信号突然中断了。"}]`。时间以秒计，须满足 `0 <= start < end <= 视频时长`，重叠字幕会被拒绝。
+
+- **节奏**使用 FFmpeg 场景变化候选切点（`--scene-threshold 0.3`），统计每分钟切点数和停留时长。联系表最多展示 60 个候选切点画面，无切点时展示首帧。
+- **语速**按 Unicode 字母和数字计数，分别除以全片时长与字幕覆盖时长；英文按字母而非单词计算。无转写稿时语速不可测。非静音音频占比只是估计，音乐和音效也可能计入。
+- **结构与开头元素**使用中英文关键词规则。JSON 分类键固定为 `hook`、`setup`、`foreshadowing`、`escalation`、`conflict`、`cliffhanger`、`other`。占比以全片时长为分母，字幕空档计入 `other`。开头证据来自与前 30 秒相交的字幕条目，不能确定词语在条目内的准确发音时刻。
+- **人工数字对照**接受 JSON，如 `{"metrics":{"cut_count":3},"structure_percent":{"conflict":25}}`。25 代表 25%，结构差值以百分点表示；不可测指标不会冒充零。
+
+动态画面可能反复触发候选切点，关键词分类可能漏判或误判。数字仅供参考，不能替代人工分镜分析。切换报告语言不改变词表。分析完成返回 0，输入无效或处理错误返回 2。
+
+## 本地工具离线回归
+
+按白名单运行明确审查过的帮助入口或离线单元测试：
+
+```sh
+python3 tools/tool_regression.py --out reports/smoke-example
+python3 tools/tool_regression.py --tools-dir ./local-tools --registry registry.json --whitelist whitelist.json --timeout 60 --out reports/smoke
+```
+
+默认读取[虚构工具注册表](examples/tool_regression_registry.json)和[虚构白名单](examples/tool_regression_whitelist.json)，只包含三个示例工具，不代表已安装工具库。对应目录不存在时默认报告 SKIP。审查自己的代码后再替换配置。`--tools-dir` 默认为当前目录，每个工具名对应一个子目录；`--registry` 和 `--whitelist` 可独立指定 JSON 路径。`--only example-help,example-tests` 限定选择范围，白名单条目的正数 `timeout` 可覆盖默认每工具超时秒数。
+
+注册表格式为 `{"tools":[{"name":"example-help"}]}`。白名单的 `tools` 对象以同名工具为键。每项须提供非空 `reason`，类型只能是：
+
+- `help`：`"command":["python3","-B","main.py","--help"]`，也可省略 `-B` 或使用 `-h`。
+- `test`：`"command":["python3","-B","-m","unittest","test_main"]`，显式指定本地测试模块，可加 `-v` 或 `-q`。
+- `skip`：只提供原因，不得带命令。
+
+不会从注册表描述或 README 示例推断执行命令。拒绝 shell 命令、任意 Python 代码、自动发现测试、越界路径及危险操作参数。登记前须审查脚本、导入链与测试夹具：帮助必须在产生副作用前退出，测试仅使用可丢弃的离线数据。运行器不授权发布、发送、花费、联网或修改正式数据的操作。
+
+每项使用当前 Python 解释器的隔离模式执行。审计钩子拦截 socket、子进程和专用临时目录外的写入；测试可在该临时目录生成合成夹具。这是对已审查代码的附加防护，并非操作系统安全沙箱，也不能拦截原生扩展的所有系统调用。需要启动子进程（包括 FFmpeg）的测试不适合此运行器。输入及白名单保持不变，副作用尝试记为 SKIP 并保留证据。
+
+`report.md` 和 `report.json` 写入 `--out`（默认 `reports/tool-regression`）。PASS 表示帮助非空且退出码为 0，或 unittest 报告正数测试数和 OK；FAIL 包括错误、空帮助、测试空跑和超时；SKIP 包括缺失、未审查或被拦截的条目。须查看覆盖情况与 SKIP 原因：退出码 0 只代表没有 FAIL，不代表全部测试过。退出码 1 表示存在失败，2 表示配置或报告错误，3 表示检测到额度提示而停止当前及后续执行。诊断仅保留有限长度的输出尾部，帮助通过不代表业务逻辑正确。
+
 ## 报告
 
-六个工具均可用 `--lang zh`（默认）或 `--lang en` 选择报告语言。JSON 键名和输入原文保持不变。剧本体检完成分析后返回 0，即使开头钩子有警告也一样，出错时返回 2。
+八个工具均可用 `--lang zh`（默认）或 `--lang en` 选择报告语言。参考视频分析切换 Markdown 展示语言，离线回归切换报告标题与汇总标签；这两个新工具的诊断信息及机器可读说明文字仍为英文。JSON 键名和输入原文保持不变。剧本体检完成分析后返回 0，即使开头钩子有警告也一样，出错时返回 2。
 
 旁白估时、字幕检查和成片质检用 `--out` 指定分集素材文件夹之外的独立输出目录。旁白估时和字幕检查默认写到 `reports/<工具名>/epNN`，成片质检默认写到 `<文件名主体>-qc`。重复运行会替换 report.md 和 report.json，分别供阅读和程序处理，包含逐镜预测、字幕问题或视频实测值，也可能含本地路径和原文。退出码 0 表示通过，1 表示警告或旁白超时，2 表示失败或输入错误。
 

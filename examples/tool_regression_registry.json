@@ -1,0 +1,7 @@
+{
+  "tools": [
+    {"name": "example-help"},
+    {"name": "example-tests"},
+    {"name": "example-pending"}
+  ]
+}

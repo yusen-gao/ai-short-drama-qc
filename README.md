@@ -4,13 +4,15 @@
 
 [简体中文](README.zh-CN.md)
 
-Six local tools for AI-generated vertical short dramas and motion comics (manhua). Review scripts, estimate narration time, screen stills, check subtitles and inspect the final video and cover before publishing.
+Eight local tools for AI-generated vertical short dramas and motion comics (manhua). Review scripts, estimate narration time, screen stills, check subtitles, inspect the final video and cover, analyze reference videos and smoke-test reviewed local tools.
+
+Version 0.5.0 is an unreleased candidate.
 
 Built for and used in a real AI short-drama production pipeline publishing finished episodes; extracted and generalized for public use.
 
 ## Quick start
 
-Run from the repository root with Python 3.10+. Script Doctor uses only the standard library. Narration and subtitle checks need ffprobe on PATH. Video QC and the episode gate also need ffmpeg with drawtext. For the gate and image screening, install Pillow with the first command in a virtual environment.
+Run from the repository root with Python 3.10+. Script Doctor and the smoke runner use only the standard library. Narration and subtitle checks need ffprobe on PATH. Video QC and the episode gate also need ffmpeg with drawtext. Reference analysis needs ffmpeg/ffprobe. For the gate, image screening and reference analysis, install Pillow with the first command in a virtual environment. The smoke runner requires Linux/POSIX process groups and signals.
 
 ```sh
 python3 -m pip install ".[images]"
@@ -20,6 +22,8 @@ python3 tools/subtitle_check.py 1 --base examples
 python3 tools/video_qc.py --help
 python3 tools/episode_qc_gate.py --help
 python3 tools/image_defect_screen.py --help
+python3 tools/benchmark_deconstruct.py --help
+python3 tools/tool_regression.py --help
 ```
 
 Everything in examples is synthetic. Episode 1 pairs two tones with a three-second blue placeholder for timing tests. Episode 2 has only a script. Expect about 1.38 seconds for episode 2 and PASS for episode 1 subtitles. The tiny silent video will fail delivery checks.
@@ -117,9 +121,50 @@ Merge checks hashes, sheet membership, script contents and complete, unique deci
 
 Confidence is subjective. Review high scores (≥0.85) first, then medium (0.70 to <0.85) and low (<0.70). A grid can hide small details. To evaluate against known labels, add `--truth labels.json` to merge with a JSON array of unique defective filenames. Recall is hits divided by labeled positives, precision is hits divided by candidates. Undefined ratios are null. Incomplete labels can understate precision.
 
+## Reference video analysis
+
+Analyze a local reference clip without downloading media or calling speech recognition services:
+
+```sh
+python3 tools/benchmark_deconstruct.py examples/ep01-final.mp4 --output-dir reports/reference --lang en
+python3 tools/benchmark_deconstruct.py reference.mp4 --transcript captions.srt --manual manual.json --output-dir reports/reference --lang en
+```
+
+The output directory (default `analysis-output`) contains `report.md`, `report.json` and `contact.jpg`. Reruns replace these artifacts; input files remain read-only. The synthetic blue sample has no audio or meaningful cuts. For your own clip, provide UTF-8 SRT or a JSON array such as `[{"start":0,"end":3,"text":"The signal suddenly stopped."}]`. Times are seconds and must satisfy `0 <= start < end <= video duration`; overlapping entries are rejected.
+
+- **Pacing** uses FFmpeg scene-change candidates (`--scene-threshold 0.3`), cuts per minute and dwell-time statistics. The contact sheet shows up to 60 candidate frames, or the first frame when none are found.
+- **Speech rate** counts Unicode letters and digits per minute of video and per minute covered by transcript entries; English is counted by letters, not words. Without a transcript, speech rate is unavailable. Non-silent audio is only an estimate and may include music and effects.
+- **Structure and opening elements** use English and Chinese keyword rules. Stable JSON categories are `hook`, `setup`, `foreshadowing`, `escalation`, `conflict`, `cliffhanger` and `other`. Percentages use the whole video duration, including uncovered gaps as `other`. Opening evidence comes from transcript entries intersecting the first 30 seconds; it cannot locate a word precisely within an entry.
+- **Manual comparison** accepts JSON such as `{"metrics":{"cut_count":3},"structure_percent":{"conflict":25}}`. Percentages use 25 for 25%; structure differences are percentage points. Unavailable measurements stay unavailable.
+
+Dynamic scenes can repeatedly trigger candidate cuts, and keyword classification can miss or misread story structure. These numbers are reference only, not a substitute for manual shot analysis. Neither report language changes the keyword rules. Analysis returns 0 on completion and 2 for invalid input or processing errors.
+
+## Offline tool regression
+
+Run only explicitly reviewed help entries or offline unit tests from an allowlist:
+
+```sh
+python3 tools/tool_regression.py --lang en --out reports/smoke-example
+python3 tools/tool_regression.py --tools-dir ./local-tools --registry registry.json --whitelist whitelist.json --timeout 60 --out reports/smoke --lang en
+```
+
+The defaults use [a fictional registry](examples/tool_regression_registry.json) and [a fictional whitelist](examples/tool_regression_whitelist.json). They describe three example tools, not an installed library; the default run reports SKIP when the corresponding directories are absent. Replace these configurations after reviewing your own code. `--tools-dir` defaults to the current directory; each registry name maps to a child directory. `--registry` and `--whitelist` accept independent JSON paths. `--only example-help,example-tests` restricts the selection, and a whitelist entry's positive `timeout` overrides the default per-tool limit.
+
+Registry entries use `{"tools":[{"name":"example-help"}]}`. Whitelist entries live under a `tools` object keyed by the same names. Each requires a nonblank `reason` and one of these types:
+
+- `help`: `"command":["python3","-B","main.py","--help"]` (also accepts omitted `-B` or `-h`).
+- `test`: `"command":["python3","-B","-m","unittest","test_main"]`, with explicit local test modules and optional `-v` or `-q`.
+- `skip`: a reason and no command.
+
+Commands are never inferred from registry descriptions or README examples. Shell commands, arbitrary Python snippets, automatic test discovery, escaping paths and dangerous operation arguments are rejected. Review the script, imports and fixtures before allowlisting: help must exit before side effects, and tests must use disposable offline data. The runner never authorizes publishing, sending, spending, networking or changes to real data.
+
+The current Python interpreter runs each entry in isolation. An audit hook blocks sockets, child processes and writes outside a dedicated temporary directory; tests may write synthetic fixtures there. This is additional protection for reviewed code, not an operating-system security sandbox, and cannot contain every native-extension system call. Tests needing subprocesses, including FFmpeg, are unsuitable for this runner. Inputs and the whitelist remain unchanged; safety attempts produce SKIP with evidence in the report.
+
+`report.md` and `report.json` go to `--out` (default `reports/tool-regression`). PASS means a nonempty help entry exited 0, or unittest reported a positive test count and OK. FAIL covers errors, empty output/tests and timeouts; SKIP includes absent, unreviewed or blocked entries. Read coverage and SKIP reasons: exit 0 means no FAIL, not that everything was tested. Exit 1 means failures, 2 means configuration/report errors, and 3 means a usage-limit message stopped this and subsequent checks. Output retains bounded diagnostic tails; help success does not prove business logic works.
+
 ## Reports
 
-All six tools accept `--lang zh` (default) or `--lang en` for reports. JSON keys and source text stay unchanged. Script Doctor returns 0 after analysis, even for a hook warning, and 2 on error.
+All eight tools accept `--lang zh` (default) or `--lang en` for reports. Reference analysis localizes Markdown presentation; the smoke runner localizes report headings and summary labels. Their diagnostic messages and machine-readable explanatory text remain English. JSON keys and source text stay unchanged. Script Doctor returns 0 after analysis, even for a hook warning, and 2 on error.
 
 For narration, subtitles and video, use `--out` to select a separate directory per run outside episode folders. Defaults are `reports/<tool>/epNN` for timing and `<stem>-qc` for video. Reruns replace report.md and report.json. JSON includes per-shot estimates, subtitle issues or video measurements depending on the tool. Reports can contain script text and local paths. Exit codes are 0 for success, 1 for warnings or over-budget narration and 2 for failure or invalid input.
 

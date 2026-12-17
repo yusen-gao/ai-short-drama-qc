@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "tools": {
+    "example-help": {
+      "type": "help",
+      "command": ["python3", "-B", "main.py", "--help"],
+      "reason": "Fictional example only. Before adapting, review imports and ensure help exits before side effects."
+    },
+    "example-tests": {
+      "type": "test",
+      "command": ["python3", "-B", "-m", "unittest", "test_main"],
+      "timeout": 30,
+      "reason": "Fictional example only. Before adapting, review all tests and fixtures for offline, temporary-data-only execution."
+    },
+    "example-pending": {
+      "type": "skip",
+      "reason": "Fictional example awaiting review of its help entry or offline tests."
+    }
+  }
+}

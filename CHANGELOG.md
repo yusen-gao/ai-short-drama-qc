@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0 (2026-12-17)
+
+- Add reference video analysis with candidate cuts, pacing, transcript speech rate and structure, opening elements, contact sheets and optional comparison with manual measurements. Heuristics remain reference only and require manual review.
+- Add an allowlist-only offline smoke runner with configurable registry and whitelist paths, per-tool timeouts, guarded help or unit-test execution, and Markdown/JSON PASS/FAIL/SKIP reports. Ship fictional example configuration and synthetic tests, not a production tool registry.
+
 ## 0.4.0 (2026-12-16)
 
 - Add an episode QC gate that combines full video checks with per-channel clipping, duplicate stills and sampled frames, burned-in subtitle previews and a centered 3:4 cover guide.
