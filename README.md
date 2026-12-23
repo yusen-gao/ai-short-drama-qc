@@ -6,13 +6,13 @@
 
 Eight local tools for AI-generated vertical short dramas and motion comics (manhua). Review scripts, estimate narration time, screen stills, check subtitles, inspect the final video and cover, analyze reference videos and smoke-test reviewed local tools.
 
-Version 0.5.0 is an unreleased candidate.
+Version 0.6.0 was released on 2026-12-23. See [release notes](V06-CANDIDATE.md).
 
 Built for and used in a real AI short-drama production pipeline publishing finished episodes; extracted and generalized for public use.
 
 ## Quick start
 
-Run from the repository root with Python 3.10+. Script Doctor and the smoke runner use only the standard library. Narration and subtitle checks need ffprobe on PATH. Video QC and the episode gate also need ffmpeg with drawtext. Reference analysis needs ffmpeg/ffprobe. For the gate, image screening and reference analysis, install Pillow with the first command in a virtual environment. The smoke runner requires Linux/POSIX process groups and signals.
+Run from the repository root with Python 3.10+. Script Doctor, measured narration estimates and the smoke runner use only the standard library. Automatic narration calibration and subtitle checks need ffprobe on PATH. Video QC and the episode gate also need ffmpeg with drawtext. Reference analysis needs ffmpeg/ffprobe. For the gate, image screening and reference analysis, install Pillow with the first command in a virtual environment. The smoke runner requires Linux/POSIX process groups and signals.
 
 ```sh
 python3 -m pip install ".[images]"
@@ -34,7 +34,7 @@ Supply a UTF-8 Chinese script with one sentence per line. The tool skips blank l
 
 - **Dialogue and exposition** are percentages of sentences. Quotes and speech cues such as `问：` mark dialogue. Other lines with time, place, sequence or quantity cues count as exposition unless they also contain action, emotion, conflict, turn or choice keywords.
 - **Conflict, turns and active choices** are hits per 100 sentences. Each sentence counts once per category. The report checks the first 10 sentences for a hook (conflict, turn, suspense or an anomaly), flags runs of at least 30 sentences without conflict or turn keywords and summarizes every 50 sentences.
-- **Length and repetition** include a rough duration at 3.19 non-whitespace characters per second, sentences over 45 characters, recurring four-character phrases and repeated two-character openings. Use `--help` for thresholds and other settings.
+- **Length and repetition** include a rough duration at a measured effective rate of 4.96 non-whitespace characters per second, sentences over 45 characters, recurring four-character phrases and repeated two-character openings. This rate includes sentence pauses; punctuation still counts and no additional pause is added. Override it with `--chars-per-second`. Use `--help` for thresholds and other settings.
 
 These heuristics can produce false positives and miss cues. They cannot replace literary judgment. In the demo, sentences 10–40 have no conflict or turn keywords, even as the lights drift toward the reef in sentence 36. Both report languages use Chinese keywords.
 
@@ -55,9 +55,30 @@ work_ep01/tts/shot_001.mp3
 ep01-final.mp4
 ```
 
-- **Narration** uses a UTF-8 JSON array with unique positive integer shot IDs in `shot`, strings in `narration` and optional planned seconds in `dur_est`. Use `"kind": "title"` for silent cards. Supply at least one voiced shot with a matching MP3 anywhere in the episode set. The tool fits seconds against alphanumeric character count across available pairs, including the requested episode if voiced. It falls back to pooled characters per second when the fit is unsuitable. Use one voice and pace per project. The default target is 140 seconds. Allow extra time for transitions.
+- **Narration** uses a UTF-8 JSON array with unique positive integer shot IDs in `shot`, strings in `narration` and optional planned seconds in `dur_est`. Use `"kind": "title"` for silent cards and optional `speaker` strings for merge suggestions. The default `--caliber auto` needs at least one voiced shot with a matching MP3 anywhere in the episode set. It fits seconds against alphanumeric character count across available pairs, including the requested episode if voiced, and falls back to pooled characters per second when the fit is unsuitable. Use one voice and pace per project. The optional measured caliber below needs no media. The default target is 140 seconds. Allow extra time for transitions.
 - **Subtitles** require shots, ASS, a tts directory and a reference MP4, which can be a rough cut. Set Dialogue Name to `shot1`, `shot2`, etc. Review overlaps, gaps, coverage, speeds above six characters per second and end timing. Absolute differences between combined subtitle display time and MP3 duration above 0.8 s warn and above 1.5 s fail. Duration alone cannot establish lip sync.
 - **Video** runs with `python3 tools/video_qc.py final.mp4` on your own export. It checks streams, 1080×1920, 24 fps, −14 LUFS, true peak, black frames, silence and freezes. Black and silent intervals entirely within the first seven or last two seconds are exempt. Inspect the 8×5 contact40.jpg sheet and listen to flagged sections.
+
+## Measured narration and subtitle display planning
+
+Use `--caliber measured` for 5.7 characters/s plus a 0.25 s pause per sentence, derived from measured TTS output of one voice profile anonymized as `reference-voice`. This is a planning preset, not a guarantee for other voices or individual sentences. It does not probe media or require ffprobe. Episode JSON treats each narration row as one sentence. For a plain UTF-8 script, use one sentence per line with optional numbering and `【speaker】` tags; `--script-file` requires the measured caliber. Headings and metadata bullets are skipped, and the next `## ` heading after body text ends the script. The episode number remains required as the report label.
+
+```sh
+python3 tools/narration_estimate.py 2 --base examples --caliber measured --out reports/measured --lang en
+python3 tools/narration_estimate.py 1 --script-file script.txt --caliber measured --merge-short-threshold 9 --merge-max-chars 24 --out reports/script-timing --lang en
+```
+
+Measured counts include punctuation and exclude whitespace and speaker tags; silent title cards and unvoiced rows are excluded. Keep one sentence per row or line: punctuation does not split a row automatically. Automatic calibration retains its existing alphanumeric counting. Every successful report also includes a separate measured display table, even when the episode total uses automatic calibration.
+
+| Table field | Meaning |
+|---|---|
+| `speech_s` | Character count / 5.7, excluding pauses. |
+| `predicted_cps` | Character count / speech time, fixed at 5.7. |
+| `min_display_s` | Character count / 6. |
+| `recommended_display_s` | `max(speech_s + 0.25, min_display_s)`. |
+| `headroom_s` | `speech_s - min_display_s`, excluding pauses. |
+
+Find sentence indices, speakers, text and counts alongside these fields in `report.json` under `min_display_table`, standalone `min_display.json` and `min_display.csv`, and the Markdown table. `merge_suggestions` groups consecutive same-speaker sentences of at most 9 characters, capped at 24 combined characters by default; both limits are configurable positive integers. Untagged rows share the narrator role. Speaker changes, long sentences and silent rows break groups. Suggestions contain combined text, timing, counts and reasons; group timing retains the original sentence pauses. Inputs are never edited. Review a suggestion manually and estimate again after rewriting; a fixed rate cannot predict actual TTS speed variation.
 
 ## Video thresholds
 
@@ -83,10 +104,14 @@ Expect exit 2 for this small, silent sample with no subtitles. On your export, t
 
 - **Clipping** counts decoded PCM samples with absolute value ≥0.999 across all channels. Any clipping warns. A proportion ≥0.01% (`--clip-percent`) or a continuous run ≥10 ms on any one channel (`--clip-ms`) fails.
 - **Repeats** warn on exact SHA-256 matches in `--images` or a 64-bit dHash distance of at most 5 bits (`--dup-threshold`). Video comparisons skip adjacent samples and require a gap over 6 seconds (`--dup-min-gap`). Flat backgrounds and intentional cuts can match. Inspect the filenames and timestamps in `checks.images.value.pairs` and `checks.frames.value.pairs`.
-- **Burned-in subtitles** use up to 20 crops from `--subtitle-band 0.78,0.90`, measured from the top. A crop suggests text if at least 0.5% of pixels have a 3×3 grayscale range ≥80. No hits warn, or fail with `--expect-subtitles`. Edges can mimic text. Check `subtitle-strip.jpg`. Optional `--subtitle-text lines.txt` compares OCR against any UTF-8 line with Tesseract (eng or chi_sim), ignoring case, punctuation and spaces. Mismatches warn. Missing Tesseract skips OCR. This cannot verify timing.
+- **Burned-in subtitles** crop `--subtitle-band 0.78,0.90`, measured from the top. With `--subtitle-timeline captions.ass` (or `.srt`), the gate independently samples every cue midpoint and reports `sampling_mode=timeline` and `cue_count` in `checks.subtitles.value`. Without a timeline it selects up to 20 uniform samples and reports `sampling_mode=uniform`. A crop suggests text if at least 0.5% of pixels have a 3×3 grayscale range ≥80. Presence detection and `subtitle-strip.jpg` use the original crops. No hits warn, or fail with `--expect-subtitles`. Edges can mimic text. Optional `--subtitle-text lines.txt` supplies the separate UTF-8 comparison lines for Tesseract (eng or chi_sim); a timeline does not supply expected OCR text. OCR alone receives 3× Lanczos upscaling, grayscale, inverted threshold 230 and 20 pixels of white padding on each side. Its result records `ocr_preprocess=upscale3x-lanczos+gray+threshold230-invert+pad20`. Matching still requires equality with any normalized expected line, ignoring case, punctuation and spaces. Mismatches warn; missing Tesseract skips OCR. This cannot establish synchronization or guarantee recognition.
 - **Cover** dimensions must match `--expected-width` and `--expected-height`. Check the centered 3:4 crop in `grid-preview.jpg` and the outline in `safe-area.jpg` for cut-off text.
 
-The added video checks sample every 2 s (`--frame-interval`) up to 600 frames (`--max-frames`). Both frame sampling and continuous clipping analysis stop at the earliest of the end, `--sample-seconds`, interval × frame cap or one hour.
+Repeated-frame checks sample every 2 s (`--frame-interval`) up to 600 frames (`--max-frames`). Uniform sampling and continuous clipping analysis stop at the earliest of the end, `--sample-seconds`, interval × frame cap or one hour. Timeline subtitle sampling checks every cue independently of these limits; its `time_s` is the requested midpoint. Invalid timelines or cues with no extractable frame fail instead of silently falling back to uniform sampling.
+
+```sh
+python3 tools/episode_qc_gate.py final.mp4 --subtitle-timeline captions.ass --subtitle-text lines.txt --expect-subtitles --out reports/gate --lang en
+```
 
 ## Image defect screening
 

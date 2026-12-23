@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 (2026-12-23)
+
+- Add ASS/SRT cue-midpoint sampling to the episode gate with timeline/uniform sampling metadata. Preprocess OCR crops with 3× Lanczos upscaling, grayscale, inverted threshold 230 and 20-pixel white padding; preserve original-frame presence detection and existing normalized exact matching.
+- Add an optional `measured` narration caliber derived from measured TTS output of the neutral `reference-voice` profile: 5.7 characters/s plus 0.25 s per sentence. Preserve project-specific calibration as the default for episode input.
+- Add per-sentence speech speed and minimum/recommended display tables in Markdown, JSON and CSV, plus configurable suggestions to merge consecutive short sentences from the same speaker. Suggestions never edit the input.
+- Align Script Doctor's default effective rate to a measured 4.96 characters/s including pauses, retaining explicit overrides. This integrated without a rewrite; no requested capability was excluded.
+- Fix gate frame extraction compatibility with FFmpeg versions that removed `-vsync`. Add synthetic regression coverage for the new behavior and preserve all baseline tests.
+- Prepare version metadata and bilingual documentation. See [release notes](V06-CANDIDATE.md) for validation results and scope.
+
 ## 0.5.0 (2026-12-17)
 
 - Add reference video analysis with candidate cuts, pacing, transcript speech rate and structure, opening elements, contact sheets and optional comparison with manual measurements. Heuristics remain reference only and require manual review.

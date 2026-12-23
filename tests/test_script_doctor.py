@@ -11,6 +11,19 @@ from tools import script_doctor as doctor
 
 
 class ScriptTests(unittest.TestCase):
+    def test_measured_effective_speed_default_includes_punctuation(self):
+        data = doctor.analyze(["星 光。", "风起。"])
+        self.assertEqual(data["settings"]["chars_per_second"], 4.96)
+        self.assertEqual(data["total_chars"], 6)
+        self.assertEqual(data["estimated_seconds"], 1.21)
+        self.assertIn("4.96 chars/s", doctor.markdown(data, "en"))
+        self.assertIn("4.96 字/秒", doctor.markdown(data, "zh"))
+
+    def test_effective_speed_does_not_add_sentence_pauses_again(self):
+        single = doctor.analyze(["星光。风起。"])
+        split = doctor.analyze(["星光。", "风起。"])
+        self.assertEqual(single["estimated_seconds"], split["estimated_seconds"])
+
     def test_numbering_preserves_decimals(self):
         for label in ("01.", "2．", "3、", "4:", "5：", "6)", "7）", "(8)", "（9）", "10 "):
             with self.subTest(label=label):
@@ -75,6 +88,21 @@ class ScriptCLITests(unittest.TestCase):
         with redirect_stdout(output):
             self.assertEqual(doctor.main([str(self.demo), *options]), 0)
         return output.getvalue()
+
+    def test_measured_default_and_explicit_speed_override(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "synthetic-script.txt"
+            path.write_text("星光。\n风起。\n", encoding="utf-8")
+            for options, speed, seconds in [([], 4.96, 1.21),
+                                             (["--chars-per-second", "2"], 2.0, 3.0)]:
+                with self.subTest(speed=speed):
+                    output = StringIO()
+                    with redirect_stdout(output):
+                        self.assertEqual(doctor.main([str(path), "--json", *options]), 0)
+                    data = json.loads(output.getvalue())
+                    self.assertEqual(data["settings"]["chars_per_second"], speed)
+                    self.assertEqual(data["estimated_seconds"], seconds)
+            self.assertEqual(path.read_text(encoding="utf-8"), "星光。\n风起。\n")
 
     def test_demo_markdown_languages(self):
         self.assertIn("# 剧本体检报告", self.run_demo())

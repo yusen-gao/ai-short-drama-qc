@@ -19,7 +19,9 @@ from tempfile import TemporaryDirectory
 
 @dataclass(frozen=True)
 class Settings:
-    chars_per_second: float = 3.19
+    # Measured effective narration rate, including typical sentence pauses.
+    # This single-term estimate counts punctuation and adds no separate pause.
+    chars_per_second: float = 4.96
     dry_run_threshold: int = 30
     hook_sentences: int = 10
     long_sentence_chars: int = 45
@@ -289,7 +291,7 @@ def argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", type=Path, help="另存 Markdown / Write Markdown to this file instead of stdout")
     parser.add_argument("--json", action="store_true", help="向标准输出写入 JSON / Print JSON, also works with --out")
     descriptions = {
-        "chars_per_second": "估时语速（字/秒）/ Characters per second",
+        "chars_per_second": "含停顿的有效估时语速（字/秒）/ Effective characters per second, including pauses",
         "dry_run_threshold": "连续无冲突或转折词的最少句数 / Minimum run without conflict or turn cues",
         "hook_sentences": "检查开头钩子的句数 / Opening sentences to check",
         "long_sentence_chars": "长句字数上限 / Flag sentences exceeding this character count",

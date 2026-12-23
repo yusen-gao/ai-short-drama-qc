@@ -162,6 +162,7 @@ class SyntheticVideos(unittest.TestCase):
         checks = self.run_gate("clean", "--cover", cover, "--expect-subtitles", expected=0)
         self.assertEqual(checks["frames"]["value"]["timestamps_s"], [0, 2])
         self.assertEqual(checks["subtitles"]["value"]["found"], 2)
+        self.assertEqual(checks["subtitles"]["value"]["sampling_mode"], "uniform")
         self.assertEqual(checks["clipping"]["value"]["clipped"], 0)
         self.assertEqual(checks["images"]["status"], "SKIP")
         self.assertEqual(checks["loudness"]["status"], "PASS")
@@ -216,6 +217,33 @@ class SyntheticVideos(unittest.TestCase):
         checks = self.run_gate("absent", expected=2)
         for key in ("black", "frames", "clipping", "subtitles"):
             self.assertEqual(checks[key]["status"], "FAIL")
+
+    def test_timeline_all_cues_ignore_uniform_limits(self):
+        timeline = self.root / "synthetic.ass"
+        timeline.write_text("[Events]\n" + "".join(
+            f"Dialogue: 0,0:00:{i // 10:02d}.{i % 10}0,0:00:{i // 10:02d}.{i % 10}8,"
+            "Default,,0,0,0,,Blue beacon.\n" for i in range(21)), encoding="utf-8")
+        before = timeline.read_bytes()
+        checks = self.run_gate("clean", "--subtitle-timeline", timeline, "--sample-seconds", "0.1",
+                               "--max-frames", "1", "--lang", "en", expected=0)
+        subtitles = checks["subtitles"]["value"]
+        self.assertEqual(subtitles["sampling_mode"], "timeline")
+        self.assertEqual(subtitles["cue_count"], 21)
+        self.assertEqual(len(subtitles["samples"]), 21)
+        self.assertEqual([p["time_s"] for p in subtitles["samples"]], [(i * 10 + 4) / 100 for i in range(21)])
+        self.assertEqual(checks["frames"]["value"]["timestamps_s"], [0])
+        self.assertIn("independent of these limits", self.md)
+        self.assertEqual(timeline.read_bytes(), before)
+
+    def test_timeline_midpoint_beyond_video_fails_without_preview(self):
+        timeline = self.root / "beyond.srt"
+        timeline.write_text("1\n00:00:08,000 --> 00:00:09,000\nBlue beacon.\n", encoding="utf-8")
+        checks = self.run_gate("clean", "--subtitle-timeline", timeline, "--lang", "en", expected=2)
+        subtitles = checks["subtitles"]["value"]
+        self.assertEqual(checks["subtitles"]["status"], "FAIL")
+        self.assertEqual(subtitles["sampling_mode"], "timeline")
+        self.assertEqual(subtitles["cue_count"], 1)
+        self.assertFalse((self.out / "subtitle-strip.jpg").exists())
 
 
 if __name__ == "__main__":

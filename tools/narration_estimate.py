@@ -2,11 +2,14 @@
 """Estimate narration timing from paired scripts and MP3s."""
 
 import argparse
+import csv
+import io
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import json
 import math
 from pathlib import Path
+import re
 import shutil
 import statistics
 import subprocess
@@ -17,6 +20,39 @@ CODES = {"0": "旁白在目标内（含相等）", "1": "WARN 旁白超目标", 
 CODES_EN = {"0": "Narration within target (including equality)", "1": "WARN Narration over target",
             "2": "Error or missing input"}
 REL_LIMIT, ABS_LIMIT = 0.25, 1.5
+# Derived from measured TTS output of the neutral "reference-voice" profile.
+MEASURED_RATE_CPS, SENTENCE_PAUSE_S = 5.7, 0.25
+SUBTITLE_SPEED_LIMIT_CPS = 6.0
+MIN_DISPLAY_FIELDS = ("index", "speaker", "text", "char_count", "speech_s", "predicted_cps",
+                      "min_display_s", "recommended_display_s", "headroom_s")
+REPORT_FILES = ("report.json", "report.md", "min_display.json", "min_display.csv")
+
+
+def split_speaker(text):
+    tag = re.match(r"^【([^】]+)】\s*", text)
+    return (tag[1], text[tag.end():]) if tag else (None, text)
+
+
+def measured_model():
+    return dict(caliber="measured", count_mode="all", rate_cps=MEASURED_RATE_CPS,
+                overhead_s=SENTENCE_PAUSE_S, samples=[])
+
+
+def read_script(path, en=False):
+    """Read one sentence per line, with optional numbering and speaker tags."""
+    rows = []
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        text = line.strip()
+        if rows and text.startswith("## "):
+            break
+        if not text or text.startswith(("#", ">", "- ")):
+            continue
+        number = re.match(r"^(\d+)(?:\.(?!\d)\s*|[)、]\s*|\s+)", text)
+        shot = int(number[1]) if number else len(rows) + 1
+        if number:
+            text = text[number.end():]
+        rows.append(dict(shot=shot, narration=text))
+    return path, normalize_shots(path, rows, en)
 
 
 def read_shots(base, episode, en=False):
@@ -25,6 +61,10 @@ def read_shots(base, episode, en=False):
         rows = json.loads(path.read_text(encoding="utf-8-sig"))
     except ValueError as exc:
         raise ValueError((f"Could not parse {path} ({exc})" if en else f"{path} 解析失败，{exc}")) from exc
+    return path, normalize_shots(path, rows, en)
+
+
+def normalize_shots(path, rows, en=False):
     if isinstance(rows, dict):
         rows = rows.get("shots")
     if not isinstance(rows, list) or not rows:
@@ -59,8 +99,14 @@ def read_shots(base, episode, en=False):
             kind = "Narration" if en else "旁白"
         else:
             kind = "No narration" if en else "无旁白"
-        shots.append(dict(shot=n, narration=text, chars=chars, dur_est=plan, kind=kind))
-    return path, shots
+        tag, body = split_speaker(text)
+        speaker = tag if tag is not None else row.get("speaker")
+        if speaker is not None and (not isinstance(speaker, str) or not speaker.strip()):
+            raise ValueError("speaker must be a nonempty string or null")
+        chars_all = sum(not c.isspace() for c in body) if chars and any(c.isalnum() for c in body) else 0
+        shots.append(dict(shot=n, narration=text, chars=chars, chars_all=chars_all,
+                          speaker=speaker, dur_est=plan, kind=kind))
+    return shots
 
 
 def probe(path, en=False):
@@ -115,26 +161,80 @@ def calibrate(samples, pairs, en=False):
                 min_cps=min(rates), max_cps=max(rates))
 
 
-def predict(shots, model, target):
+def display_analysis(shots, short_threshold=9, max_chars=24):
+    """Measured display estimates and suggestions; never change the input rows."""
+    for name, value in (("merge-short-threshold", short_threshold),
+                        ("merge-max-chars", max_chars)):
+        if type(value) is not int or value <= 0:
+            raise ValueError(f"--{name} must be a positive integer")
+    rows, suggestions, group = [], [], []
+
+    def finish_group():
+        if len(group) < 2:
+            return
+        chars = sum(row["char_count"] for row in group)
+        speech = math.fsum(row["speech_s"] for row in group)
+        minimum = chars / SUBTITLE_SPEED_LIMIT_CPS
+        suggestions.append(dict(
+            sentence_indices=[row["index"] for row in group], speaker=group[0]["speaker"],
+            combined_text="".join(row["text"] for row in group), char_count=chars,
+            speech_s=speech, predicted_cps=MEASURED_RATE_CPS, min_display_s=minimum,
+            recommended_display_s=max(speech + len(group) * SENTENCE_PAUSE_S, minimum),
+            headroom_s=speech - minimum,
+            reason=f"{len(group)} consecutive same-speaker sentences of at most "
+                   f"{short_threshold} characters; consider combining subtitle display "
+                   "to allow more reading time. Original sentence pauses are retained."))
+
+    for shot in shots:
+        tag, text = split_speaker(shot["narration"])
+        speaker = tag if tag is not None else shot.get("speaker")
+        chars = sum(not c.isspace() for c in text) if shot["chars"] and any(c.isalnum() for c in text) else 0
+        if chars:
+            speech = chars / MEASURED_RATE_CPS
+            minimum = chars / SUBTITLE_SPEED_LIMIT_CPS
+            row = dict(index=shot["shot"], speaker=speaker, text=text, char_count=chars,
+                       speech_s=speech, predicted_cps=MEASURED_RATE_CPS,
+                       min_display_s=minimum,
+                       recommended_display_s=max(speech + SENTENCE_PAUSE_S, minimum),
+                       headroom_s=speech - minimum)
+            rows.append(row)
+        eligible = 0 < chars <= min(short_threshold, max_chars)
+        if (not eligible or (group and speaker != group[-1]["speaker"])
+                or sum(r["char_count"] for r in group) + chars > max_chars):
+            finish_group()
+            group = []
+        if eligible:
+            group.append(row)
+    finish_group()
+    return rows, suggestions
+
+
+def predict(shots, model, target, merge_short_threshold=9, merge_max_chars=24):
+    display_rows, suggestions = display_analysis(shots, merge_short_threshold, merge_max_chars)
+    key = "chars_all" if model.get("count_mode") == "all" else "chars"
+    # Predictions enrich copies, leaving caller-owned script data unchanged.
+    shots = [dict(s, counted_chars=s.get(key, s["chars"])) for s in shots]
     rate, overhead = model["rate_cps"], model["overhead_s"]
-    voiced = [s for s in shots if s["chars"]]
+    voiced = [s for s in shots if s["counted_chars"]]
     for s in shots:
-        seconds = overhead + s["chars"] / rate if s["chars"] else 0.0
+        seconds = overhead + s["counted_chars"] / rate if s["counted_chars"] else 0.0
         plan = s["dur_est"]
-        diff = seconds - plan if s["chars"] and plan is not None else None
+        diff = seconds - plan if s["counted_chars"] and plan is not None else None
         rel = diff / plan if diff is not None and plan else None
         flag = diff is not None and (abs(diff) > ABS_LIMIT or
                                      (rel is not None and abs(rel) > REL_LIMIT))
         s.update(predicted_s=seconds, delta_s=diff, relative_delta=rel, suspicious=flag)
 
-    chars = sum(s["chars"] for s in voiced)
+    chars = sum(s["counted_chars"] for s in voiced)
     total = math.fsum(s["predicted_s"] for s in voiced)
     delta = total - target
     # 如无旁白，新增第一镜也需要预留一次固定耗时。
     budget = max(0, math.floor((target - max(1, len(voiced)) * overhead) * rate))
     budget = min(budget, chars - 1) if delta > 0 else max(budget, chars)
-    longest = sorted(voiced, key=lambda s: -s["chars"])[:5]
+    longest = sorted(voiced, key=lambda s: -s["counted_chars"])[:5]
     return dict(shots=shots, total_chars=chars, voiced_shots=len(voiced),
+                min_display_table=display_rows, merge_suggestions=suggestions,
+                merge_settings=dict(short_threshold=merge_short_threshold, max_chars=merge_max_chars),
                 predicted_s=total, suspicious_shots=[s["shot"] for s in shots if s["suspicious"]],
                 thresholds=dict(relative=REL_LIMIT, absolute_s=ABS_LIMIT),
                 target=dict(seconds=target, delta_s=delta, over=delta > 0,
@@ -149,13 +249,23 @@ def compare(predicted, actual):
                 error_pct=100 * (predicted - actual) / actual)
 
 
-def estimate(base, episode, target, en=False):
-    if not shutil.which("ffprobe"):
+def estimate(base, episode, target, en=False, caliber="auto", script_file=None,
+             merge_short_threshold=9, merge_max_chars=24):
+    if caliber not in ("auto", "measured"):
+        raise ValueError("Unknown narration caliber")
+    if script_file is not None and caliber != "measured":
+        raise ValueError("--script-file requires --caliber measured")
+    if caliber == "auto" and not shutil.which("ffprobe"):
         raise ValueError(("ffprobe unavailable. Check PATH and execute permissions"
             if en else "ffprobe 不可用，请检查 PATH 和执行权限"))
     if not math.isfinite(target) or target <= 0:
         raise ValueError(("--target must be finite and positive" if en else "--target 必须是有限正数"))
-    path, shots = read_shots(base, episode, en)
+    path, shots = read_script(script_file, en) if script_file is not None else read_shots(base, episode, en)
+    if caliber == "measured":
+        model = measured_model()
+        result = predict(shots, model, target, merge_short_threshold, merge_max_chars)
+        return dict(**result, caliber="measured", calibration=model, notes=[], validation={},
+                    in_calibration=False, exit_code=int(result["target"]["over"]))
     samples, pairs, notes = [], [], []
     actual = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -186,7 +296,7 @@ def estimate(base, episode, target, en=False):
                 if ep == episode and not missing:
                     actual["tts"] = seconds
         model = calibrate(samples, pairs, en)
-        result = predict(shots, model, target)
+        result = predict(shots, model, target, merge_short_threshold, merge_max_chars)
 
     movie = base / f"ep{episode:02d}-final.mp4"
     if movie.is_file():
@@ -196,7 +306,7 @@ def estimate(base, episode, target, en=False):
         validation["final"]["vs_target_s"] = actual["final"] - target
         if "tts" in actual:
             validation["final"]["vs_tts_s"] = actual["final"] - actual["tts"]
-    return dict(**result, calibration=model, notes=notes, validation=validation,
+    return dict(**result, caliber="auto", calibration=model, notes=notes, validation=validation,
                 in_calibration=any(s["episode"] == episode for s in samples),
                 exit_code=int(result["target"]["over"]))
 
@@ -240,8 +350,8 @@ def markdown(r, en=False):
             if en else "建议先精简以下长镜的重复信息，保留关键情节。"), ""]
         for n in t["longest_shots"]:
             s = next(x for x in r["shots"] if x["shot"] == n)
-            lines.append((f"- Shot {n} ({s['chars']} characters, {s['predicted_s']:.2f} s) {s['narration']}"
-                if en else f"- 镜 {n}（{s['chars']} 字，{s['predicted_s']:.2f} 秒） {s['narration']}"))
+            lines.append((f"- Shot {n} ({s['counted_chars']} characters, {s['predicted_s']:.2f} s) {s['narration']}"
+                if en else f"- 镜 {n}（{s['counted_chars']} 字，{s['predicted_s']:.2f} 秒） {s['narration']}"))
         lines.append("")
     if r["validation"]:
         scope = ("This episode was part of the calibration sample."
@@ -269,23 +379,32 @@ def markdown(r, en=False):
             lines += [(f"The final video is {extra}{status}. Only predicted narration determines "
                        "the budget exit code."
                 if en else f"成片{extra}{status}。退出码只按预测旁白判定。"), ""]
-    lines += [("## Calibration" if en else "## 校准"), "",
-              (f"{m['episodes']} episodes, {m['voiced_shots']} recordings, {m['total_chars']} "
-               f"characters, {m['total_tts_s']:.3f} s. Predicted seconds per recording = "
-               f"{m['overhead_s']:.6f} + characters ÷ {m['rate_cps']:.6f}."
-                  if en else f"共 {m['episodes']} 集、{m['voiced_shots']} 条配音、{m['total_chars']} 字、"
-              f"{m['total_tts_s']:.3f} 秒。每条旁白预测秒数 = {m['overhead_s']:.6f} + 字数 ÷ {m['rate_cps']:.6f}。"),
-              "", (f"Episode rates in characters per second have mean {m['mean_cps']:.4f}, "
-                   f"population standard deviation {m['std_cps']:.4f}, minimum "
-                   f"{m['min_cps']:.4f} and maximum {m['max_cps']:.4f}. Pooled rate "
-                   f"{m['pooled_cps']:.4f}."
-                  if en else f"各集实测速率（字/秒）均值 {m['mean_cps']:.4f}，总体标准差 {m['std_cps']:.4f}，"
-              f"最低 {m['min_cps']:.4f}，最高 {m['max_cps']:.4f}。合并速率 {m['pooled_cps']:.4f}。"), "",
-              ("| Episode | Recordings | Characters | TTS (s) | Characters/s |"
-                  if en else "| 集 | 配音条数 | 有效字数 | TTS 秒 | 字/秒 |"), "|---:|---:|---:|---:|---:|"]
-    for s in m["samples"]:
-        lines.append(f"| {s['episode']} | {s['voiced_shots']} | {s['chars']} | {s['tts_s']:.3f} "
-                     f"| {s['cps']:.4f} |")
+    if r.get("caliber") == "measured":
+        lines += [("## Measured caliber" if en else "## 实测口径"), "",
+                  ('reference-voice: measured TTS speech rate 5.7 characters/s plus '
+                   '0.25 s pause per sentence. Each narration row is one sentence; punctuation does not split it. Counts non-whitespace characters including '
+                   'punctuation, excluding speaker tags and silent title cards. This profile '
+                   'is a planning estimate, not a guarantee for other voices.' if en else
+                   'reference-voice：依据 TTS 实测，发声速率为 5.7 字/秒，每句另加 0.25 秒停顿。'
+                   '每条旁白视为一句，不按标点拆分。计入标点，不计空白、说话人标签和无声标题卡。此口径用于计划估算，不保证适用于其他音色。'), ""]
+    else:
+        lines += [("## Calibration" if en else "## 校准"), "",
+                  (f"{m['episodes']} episodes, {m['voiced_shots']} recordings, {m['total_chars']} "
+                   f"characters, {m['total_tts_s']:.3f} s. Predicted seconds per recording = "
+                   f"{m['overhead_s']:.6f} + characters ÷ {m['rate_cps']:.6f}."
+                      if en else f"共 {m['episodes']} 集、{m['voiced_shots']} 条配音、{m['total_chars']} 字、"
+                  f"{m['total_tts_s']:.3f} 秒。每条旁白预测秒数 = {m['overhead_s']:.6f} + 字数 ÷ {m['rate_cps']:.6f}。"),
+                  "", (f"Episode rates in characters per second have mean {m['mean_cps']:.4f}, "
+                       f"population standard deviation {m['std_cps']:.4f}, minimum "
+                       f"{m['min_cps']:.4f} and maximum {m['max_cps']:.4f}. Pooled rate "
+                       f"{m['pooled_cps']:.4f}."
+                      if en else f"各集实测速率（字/秒）均值 {m['mean_cps']:.4f}，总体标准差 {m['std_cps']:.4f}，"
+                  f"最低 {m['min_cps']:.4f}，最高 {m['max_cps']:.4f}。合并速率 {m['pooled_cps']:.4f}。"), "",
+                  ("| Episode | Recordings | Characters | TTS (s) | Characters/s |"
+                      if en else "| 集 | 配音条数 | 有效字数 | TTS 秒 | 字/秒 |"), "|---:|---:|---:|---:|---:|"]
+        for s in m["samples"]:
+            lines.append(f"| {s['episode']} | {s['voiced_shots']} | {s['chars']} | {s['tts_s']:.3f} "
+                         f"| {s['cps']:.4f} |")
     for note in r["notes"]:
         lines += ["", f"> {note}"]
     flags = r["suspicious_shots"]
@@ -312,16 +431,59 @@ def markdown(r, en=False):
         if s["suspicious"]:
             mark = ("Too long" if en else "偏长") if s["delta_s"] > 0 else ("Too short" if en else "偏短")
         text = " ".join(s["narration"].splitlines()).replace("|", "\\|")
-        lines.append(f"| {s['shot']} | {s['chars']} | {s['predicted_s']:.2f} | {plan} | {diff} | "
+        lines.append(f"| {s['shot']} | {s.get('counted_chars', s['chars'])} | {s['predicted_s']:.2f} | {plan} | {diff} | "
                      f"{rel} | {mark} | {text} |")
+    lines += display_markdown(r, en)
     return "\n".join(lines + ["", (f"Exit code {r['exit_code']}. {codes}"
         if en else f"本次退出码 {r['exit_code']}。{codes}"), ""])
+
+
+def display_markdown(report, en=False):
+    def cell(value):
+        return str(value or "").replace("|", "\\|").replace("\n", " ")
+
+    lines = ["", "## Sentence speed and minimum display" if en else "## 逐句语速与最短显示时长", "",
+             ("Measured profile: speech = characters / 5.7; predicted speed = 5.7 characters/s. "
+              "Minimum display = characters / 6; recommended display = max(speech + 0.25, minimum). "
+              "Headroom = speech − minimum, excluding pauses. Counts include punctuation, "
+              "exclude spaces and speaker tags. A fixed rate cannot predict sentence-level TTS variation."
+              if en else "实测口径：发声秒数 = 字数 / 5.7；预测语速 = 5.7 字/秒。最短显示 = 字数 / 6；"
+              "建议显示 = max(发声 + 0.25, 最短显示)。余量 = 发声 − 最短显示，不含停顿。"
+              "计入标点，不计空白与说话人标签。固定速率无法预测逐句 TTS 波动。"), "",
+             ("| Sentence | Speaker | Text | Characters | Speech (s) | Characters/s | Minimum (s) | Recommended (s) | Headroom (s) |"
+              if en else "| 句号 | 说话人 | 原文 | 字数 | 发声秒 | 字/秒 | 最短秒 | 建议秒 | 余量秒 |"),
+             "|---:|---|---|---:|---:|---:|---:|---:|---:|"]
+    for row in report["min_display_table"]:
+        lines.append(f"| {row['index']} | {cell(row['speaker'])} | {cell(row['text'])} | "
+                     f"{row['char_count']} | {row['speech_s']:.3f} | {row['predicted_cps']:.3f} | "
+                     f"{row['min_display_s']:.3f} | {row['recommended_display_s']:.3f} | {row['headroom_s']:.3f} |")
+    settings = report["merge_settings"]
+    lines += ["", "## Short-sentence merge suggestions" if en else "## 短句合并建议", "",
+              (f"Consecutive same-speaker sentences ≤{settings['short_threshold']} characters; "
+               f"group cap {settings['max_chars']}. Suggestions only; input is unchanged. "
+               "Merged display retains every original sentence pause; regenerate timing after rewriting."
+               if en else f"连续同说话人短句 ≤{settings['short_threshold']} 字，组上限 {settings['max_chars']} 字。"
+               "仅供建议，不修改输入。合并显示保留各原句停顿；实际改稿后需重新估时。"), ""]
+    for group in report["merge_suggestions"]:
+        lines.append(f"- {', '.join(map(str, group['sentence_indices']))}: {cell(group['combined_text'])} "
+                     f"({group['char_count']}; {group['recommended_display_s']:.3f} s). "
+                     + (group['reason'] if en else "连续同说话人短句，可考虑合并显示以增加阅读时间。"))
+    if not report["merge_suggestions"]:
+        lines.append("No eligible groups." if en else "无可合并组。")
+    return lines
 
 
 def write_reports(out, report, en=False):
     out.mkdir(parents=True, exist_ok=True)
     payloads = {"report.json": json.dumps(report, ensure_ascii=False, allow_nan=False, indent=2) + "\n",
                 "report.md": markdown(report, en)}
+    rows = report["min_display_table"] if report["exit_code"] != 2 else []
+    payloads["min_display.json"] = json.dumps(rows, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
+    table = io.StringIO(newline="")
+    writer = csv.DictWriter(table, fieldnames=MIN_DISPLAY_FIELDS)
+    writer.writeheader()
+    writer.writerows(rows)
+    payloads["min_display.csv"] = table.getvalue()
     # 原子替换单个文件，避免沿已有报告的符号链接写入其他位置。
     for name, body in payloads.items():
         with tempfile.NamedTemporaryFile(dir=out, mode="w", encoding="utf-8", delete=False) as f:
@@ -341,18 +503,30 @@ def main(argv=None):
     parser.add_argument("--target", type=float, default=140, help="target seconds (default 140)")
     parser.add_argument("--out", type=Path, help="report directory")
     parser.add_argument("--lang", choices=("zh", "en"), default="zh", help="report language (default zh)")
+    parser.add_argument("--caliber", choices=("auto", "measured"), default="auto",
+                        help="auto: calibrate matching MP3s (default); measured: 5.7 chars/s + 0.25 s/sentence")
+    parser.add_argument("--script-file", type=Path,
+                        help="one sentence per line, optional numbering and speaker tags; requires measured caliber")
+    parser.add_argument("--merge-short-threshold", type=int, default=9, help="short sentence limit (default 9)")
+    parser.add_argument("--merge-max-chars", type=int, default=24, help="merge group limit (default 24)")
     args = parser.parse_args(argv)
     en = args.lang == "en"
     if args.episode < 1:
         parser.error("episode must be positive")
+    if args.merge_short_threshold <= 0 or args.merge_max_chars <= 0:
+        parser.error("merge thresholds must be positive integers")
     report = dict(episode=args.episode, exit_codes=CODES_EN if en else CODES)
     try:
         base = args.base.resolve()
         out = (args.out or Path("reports/narration_estimate") / f"ep{args.episode:02d}").resolve()
         if out == base or any(out.is_relative_to(p.resolve()) for p in base.glob("work_ep[0-9]*")):
             raise ValueError("Choose an output outside episode folders")
+        if args.script_file is not None and any(
+                args.script_file.resolve() == (out / name).resolve() for name in REPORT_FILES):
+            raise ValueError("Report files must not overwrite the input script")
         try:
-            report.update(estimate(base, args.episode, args.target, en))
+            report.update(estimate(base, args.episode, args.target, en, args.caliber,
+                                   args.script_file, args.merge_short_threshold, args.merge_max_chars))
         except (OSError, ValueError, OverflowError) as exc:
             report.update(exit_code=2, error=str(exc))
         write_reports(out, report, en)

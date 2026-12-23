@@ -29,6 +29,7 @@ else:
 US = 1_000_000
 STRIP_LIMIT = 20
 PAIR_PREVIEW = 100
+OCR_PREPROCESS = "upscale3x-lanczos+gray+threshold230-invert+pad20"
 FFMPEG = ["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-xerror",
           "-filter_threads", "1", "-threads", "2", "-protocol_whitelist", "file"]
 ERRORS = (OSError, ValueError, subprocess.TimeoutExpired, Image.DecompressionBombError)
@@ -117,13 +118,76 @@ def sample_frames(q, work, limit):
                "scale=540:960:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                "showinfo=checksum=0")
     log = video.run(FFMPEG + ["-reinit_filter", "0", "-t", f"{limit:.6f}", "-i", str(q.mp4),
-                    "-map", "0:V:0", "-vf", filters, "-vsync", "0", "-threads", "1",
+                    "-map", "0:V:0", "-vf", filters, "-fps_mode", "passthrough", "-threads", "1",
                     "-q:v", "3", str(work / "frame-%06d.jpg")], q.lang == "en").stderr
     points = [int(s) for s in re.findall(r"\[Parsed_showinfo_[^\]]+\]\s+n:\s*\d+\s+pts:\s*(-?\d+)", log)]
     files = sorted(work.glob("frame-*.jpg"))
     if not points or len(points) != len(files) or points != sorted(set(points)):
         raise ValueError("Missing frames or timestamps" if q.lang == "en" else "抽帧或定位失败")
     return list(zip(points, files))
+
+
+def parse_subtitle_timeline(path):
+    """Read ASS/SRT cue midpoints in integer microseconds, preserving cue order."""
+    suffix = path.suffix.lower()
+    if suffix not in (".ass", ".srt"):
+        raise ValueError("--subtitle-timeline requires .ass or .srt")
+    text = path.read_text(encoding="utf-8-sig")
+
+    def timestamp(value):
+        pattern = (r"(\d+):([0-5]\d):([0-5]\d)\.(\d{2})" if suffix == ".ass"
+                   else r"(\d{2,}):([0-5]\d):([0-5]\d),(\d{3})")
+        match = re.fullmatch(pattern, value.strip())
+        if not match:
+            raise ValueError(f"Invalid subtitle timestamp: {value}")
+        hours, minutes, seconds, fraction = map(int, match.groups())
+        return (hours * 3600 + minutes * 60 + seconds) * US + fraction * (
+            10000 if suffix == ".ass" else 1000)
+
+    cues = []
+    if suffix == ".ass":
+        for line in text.splitlines():
+            if line.lstrip().startswith("Dialogue:"):
+                fields = line.lstrip().split(":", 1)[1].split(",", 9)
+                if len(fields) != 10:
+                    raise ValueError("Invalid ASS Dialogue row")
+                cues.append((fields[1], fields[2]))
+    else:
+        for block in re.split(r"\n\s*\n", text.strip()):
+            lines = block.splitlines()
+            if not lines:
+                continue
+            timing = 1 if lines[0].strip().isdigit() else 0
+            if timing >= len(lines):
+                raise ValueError("SRT block has no timing row")
+            match = re.fullmatch(r"\s*(\S+)\s+-->\s+(\S+)(?:\s+.*)?", lines[timing])
+            if not match:
+                raise ValueError(f"Invalid SRT timing row: {lines[timing]}")
+            cues.append(match.groups())
+    points = []
+    for start, end in cues:
+        start, end = timestamp(start), timestamp(end)
+        if end <= start:
+            raise ValueError("Subtitle cue end must be after its start")
+        points.append((start + end) // 2)
+    if not points:
+        raise ValueError("Subtitle timeline has no cues")
+    return points
+
+
+def sample_subtitle_frames(q, work, points):
+    """Seek separately to every cue midpoint, independent of uniform sample limits."""
+    frames = []
+    for index, stamp in enumerate(points, 1):
+        path = work / f"subtitle-frame-{index:06d}.jpg"
+        video.run(FFMPEG + ["-v", "error", "-ss", f"{stamp / US:.6f}",
+                  "-i", str(q.mp4), "-map", "0:V:0", "-vf",
+                  "scale=540:960:force_original_aspect_ratio=decrease:force_divisible_by=2",
+                  "-frames:v", "1", "-threads", "1", "-q:v", "3", str(path)], q.lang == "en")
+        if not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"No frame at subtitle cue {index} midpoint ({stamp / US:g} s)")
+        frames.append((stamp, path))
+    return frames
 
 
 def frame_check(q, frames):
@@ -164,10 +228,20 @@ def normalize(text):
     return "".join(c for c in text.casefold() if c.isalnum())
 
 
+def preprocess_ocr(crop):
+    """Create black text on white for OCR; keep presence metrics and previews raw."""
+    enlarged = crop.resize((crop.width * 3, crop.height * 3), Image.Resampling.LANCZOS).convert("L")
+    binary = enlarged.point(lambda value: 0 if value >= 230 else 255)
+    padded = Image.new("L", (binary.width + 40, binary.height + 40), 255)
+    padded.paste(binary, (20, 20))
+    return padded
+
+
 def compare_ocr(text_path, crops, points, en):
     if not text_path or not shutil.which("tesseract"):
         reason = "--subtitle-text" if not text_path else "tesseract"
-        return video.check(None, f"OCR skipped, missing {reason}" if en else f"未做 OCR，缺少 {reason}", "SKIP")
+        return video.check(dict(ocr_preprocess=OCR_PREPROCESS),
+                           f"OCR skipped, missing {reason}" if en else f"未做 OCR，缺少 {reason}", "SKIP")
     try:
         lines = text_path.read_text(encoding="utf-8-sig").splitlines()
         expected = {normalize(s) for s in lines if normalize(s)}
@@ -177,7 +251,7 @@ def compare_ocr(text_path, crops, points, en):
         matched = 0
         for crop, point in zip(crops, points):
             buf = io.BytesIO()
-            crop.save(buf, format="PNG")
+            preprocess_ocr(crop).save(buf, format="PNG")
             proc = subprocess.run(["tesseract", "stdin", "stdout", "-l", language, "--psm", "7"],
                                   input=buf.getvalue(), capture_output=True, timeout=10)
             if proc.returncode:
@@ -186,23 +260,41 @@ def compare_ocr(text_path, crops, points, en):
             point["match"] = normalize(point["ocr_text"]) in expected
             matched += point["match"]
     except ERRORS as exc:
-        return video.check(None, f"OCR / {exc}", "WARN")
-    return video.check(dict(matched=matched, language=language), f"OCR ({language}) {matched}/{len(points)}",
+        return video.check(dict(ocr_preprocess=OCR_PREPROCESS), f"OCR / {exc}", "WARN")
+    return video.check(dict(matched=matched, language=language, ocr_preprocess=OCR_PREPROCESS),
+                       f"OCR ({language}) {matched}/{len(points)}",
                        "PASS" if matched == len(points) else "WARN")
 
 
 def subtitle_check(args, frames, work):
     top, bottom = args.subtitle_band
-    n = min(len(frames), STRIP_LIMIT)
+    timeline = getattr(args, "subtitle_timeline", None)
+    mode = "timeline" if timeline else "uniform"
+    cue_count = None
+    try:
+        if timeline:
+            midpoints = parse_subtitle_timeline(timeline)
+            cue_count = len(midpoints)
+            selected = sample_subtitle_frames(args, work, midpoints)
+        else:
+            n = min(len(frames), STRIP_LIMIT)
+            selected = [frames[round(i * (len(frames) - 1) / max(1, n - 1))] for i in range(n)]
+        if not selected:
+            raise ValueError("No subtitle samples")
+    except ERRORS as exc:
+        return video.check(dict(sampling_mode=mode, cue_count=cue_count, samples=[], found=0),
+                           f"{mode} / {exc}", "FAIL")
+    n = len(selected)
     crops, points = [], []
-    for i in range(n):
-        stamp, path = frames[round(i * (len(frames) - 1) / max(1, n - 1))]
+    for stamp, path in selected:
         with Image.open(path) as image:
             crop = image.convert("RGB").crop((0, int(image.height * top),
                                               image.width, math.ceil(image.height * bottom)))
         crops.append(crop)
         points.append(dict(time_s=stamp / US, **subtitle_metrics(crop)))
-    subtitle_strip(crops, points, work)
+    preview_n = min(n, STRIP_LIMIT)
+    preview_indices = [round(i * (n - 1) / max(1, preview_n - 1)) for i in range(preview_n)]
+    subtitle_strip([crops[i] for i in preview_indices], [points[i] for i in preview_indices], work)
     found = sum(p["present"] for p in points)
     status = "PASS" if found else "FAIL" if args.expect_subtitles else "WARN"
     en = args.lang == "en"
@@ -210,7 +302,8 @@ def subtitle_check(args, frames, work):
     if ocr["status"] == "WARN" and status == "PASS":
         status = "WARN"
     label = (f"Possible subtitles at {found}/{n} samples" if en else f"疑似有字幕 {found}/{n} 处")
-    return video.check(dict(samples=points, ocr=ocr, found=found), label + " · " + ocr["display"], status)
+    return video.check(dict(samples=points, ocr=ocr, found=found, sampling_mode=mode, cue_count=cue_count),
+                       f"{mode} · " + label + " · " + ocr["display"], status)
 
 
 def count_pcm(stream, channels, rate, en=False):
@@ -310,15 +403,16 @@ def analyze(q, work):
         frames = sample_frames(q, work, limit)
     except ERRORS as exc:
         report["errors"].append(f"frames / {exc}")
-        video.failed(checks, ["frames", "subtitles"], "No samples" if en else "无有效抽帧")
+        video.failed(checks, ["frames"], "No samples" if en else "无有效抽帧")
+        frames = []
     else:
         attempt("frames", frame_check, q, frames)
-        attempt("subtitles", subtitle_check, q, frames, work)
+    attempt("subtitles", subtitle_check, q, frames, work)
     code = max(video.LEVELS.index(c["status"]) for c in checks.values() if c["status"] != "SKIP")
     report.update(overall=video.LEVELS[code], exit_code=code, files=[])
     if checks["cover"]["value"]:
         report["files"].extend(["grid-preview.jpg", "safe-area.jpg"])
-    if checks["subtitles"]["value"]:
+    if (checks["subtitles"]["value"] or {}).get("samples"):
         report["files"].append("subtitle-strip.jpg")
     return report
 
@@ -333,10 +427,18 @@ def markdown(report, q, criteria):
     limit = report["sampling"]["limit_s"]
     lines = [video.markdown(report, q, criteria, title),
              "## Additional checks" if en else "## 附加检查", "",
-             (f"Clipping, repeats and subtitles cover up to the first {limit:g} s. "
+             (f"Clipping and repeated-frame checks cover up to the first {limit:g} s. "
               f"Sample every {q.frame_interval:g} s, up to {q.max_frames} frames."
-              if en else f"削波、重复画面与字幕最多检查前 {limit:g} 秒，每 {q.frame_interval:g} 秒抽一帧，"
+              if en else f"削波与重复画面最多检查前 {limit:g} 秒，每 {q.frame_interval:g} 秒抽一帧，"
               f"上限 {q.max_frames} 帧。")]
+    if getattr(q, "subtitle_timeline", None):
+        lines += [("Subtitle sampling_mode=timeline: every cue midpoint, independent of these limits. "
+                   "Subtitle time_s records the requested midpoint; the preview shows up to 20 samples."
+                   if en else "字幕 sampling_mode=timeline：全部 cue 中点独立抽帧，不受上述范围或帧数上限限制。"
+                   "字幕 time_s 为请求的中点时间；预览图最多展示 20 个采样点。")]
+    else:
+        lines += [("Subtitle sampling_mode=uniform: up to 20 evenly selected samples within this range."
+                   if en else "字幕 sampling_mode=uniform：在上述范围中均匀选取至多 20 帧。")]
     for name in report["files"]:
         lines.extend(["", f"[{name}]({name})"])
     for key in ("images", "frames"):
@@ -354,7 +456,9 @@ def markdown(report, q, criteria):
                 lines += ["", ("All pairs" if en else "全部配对") + f" → [report.json](report.json) · checks.{key}.value.pairs"]
     subs = report["checks"]["subtitles"]["value"]
     if subs:
-        lines += ["", "### Subtitle samples" if en else "### 字幕抽样", "",
+        lines += ["", f"sampling_mode={subs['sampling_mode']} · cue_count={subs['cue_count']}",
+                  f"OCR preprocess: {OCR_PREPROCESS}", "",
+                  "### Subtitle samples" if en else "### 字幕抽样", "",
                   "| Time (s) | Contrast | Possible text | OCR / match |" if en else
                   "| 时间（秒） | 高对比占比 | 疑似有字幕 | OCR / 匹配 |", "|---:|---:|---|---|"]
         answers = ("No", "Yes") if en else ("否", "是")
@@ -376,6 +480,8 @@ def parse_args(argv=None):
     parser.add_argument("--subtitle-band", default="0.78,0.90", help="top,bottom as fractions of frame height")
     parser.add_argument("--expect-subtitles", action="store_true", help="fail if no samples suggest text")
     parser.add_argument("--subtitle-text", type=Path, help="optional UTF-8 lines for Tesseract OCR comparison")
+    parser.add_argument("--subtitle-timeline", type=Path,
+                        help="ASS/SRT timeline: sample every cue midpoint, independent of uniform sample limits")
     parser.add_argument("--clip-percent", type=float, default=0.01, help="FAIL percentage of clipped samples")
     parser.add_argument("--clip-ms", type=float, default=10, help="FAIL run length in milliseconds")
     q = video.parse_args(argv, parser)
@@ -397,7 +503,8 @@ def parse_args(argv=None):
     targets = {q.out / name for name in (video.SHEET, "report.md", "report.json", "subtitle-strip.jpg",
                                          "grid-preview.jpg", "safe-area.jpg")}
     if (q.images and q.out.is_relative_to(q.images.resolve())) or any(
-            p and (p.resolve() in targets or p.absolute() in targets) for p in (q.mp4, q.cover, q.subtitle_text)):
+            p and (p.resolve() in targets or p.absolute() in targets)
+            for p in (q.mp4, q.cover, q.subtitle_text, q.subtitle_timeline)):
         parser.error("choose a separate --out directory to protect inputs")
     return q
 

@@ -6,13 +6,13 @@
 
 面向 AI 竖屏短剧和动态漫的八个本地工具，覆盖剧本体检、旁白估时、图片筛查、字幕核对、成片与整集检查、参考视频分析和本地工具离线回归。
 
-0.5.0 为尚未发布的候选版本。
+0.6.0 已于 2026-12-23 正式发布。详见[发布说明](V06-CANDIDATE.md)。
 
 本工具为实际发布成片的 AI 短剧制作流程开发并投入使用，现提取并通用化，供公众使用。
 
 ## 快速开始
 
-在仓库根目录使用 Python 3.10+。剧本体检和离线回归只需标准库。旁白估时和字幕检查需要 PATH 中的 ffprobe，成片质检和整集质检门还需要带 drawtext 的 ffmpeg。参考视频分析需要 ffmpeg/ffprobe。图片筛查、整集质检门和参考视频分析需要 Pillow，可在虚拟环境中用以下第一条命令安装。离线回归需要支持进程组和信号的 Linux/POSIX 环境。
+在仓库根目录使用 Python 3.10+。剧本体检、实测预设旁白估时和离线回归只需标准库。旁白自动校准和字幕检查需要 PATH 中的 ffprobe，成片质检和整集质检门还需要带 drawtext 的 ffmpeg。参考视频分析需要 ffmpeg/ffprobe。图片筛查、整集质检门和参考视频分析需要 Pillow，可在虚拟环境中用以下第一条命令安装。离线回归需要支持进程组和信号的 Linux/POSIX 环境。
 
 ```sh
 python3 -m pip install ".[images]"
@@ -34,7 +34,7 @@ python3 tools/tool_regression.py --help
 
 - **对白和说明书式旁白**按句数计算占比。引号或“问：”等引语标记用于识别对白。其余句子若含时间、地点、流程或数量线索，且未命中动作、情绪、冲突、转折或选择词，则计为说明书式旁白。
 - **冲突、转折和主动选择**按每 100 句的命中句数计算，同一句在每类中最多计一次。默认检查前 10 句是否有开头钩子（冲突、转折、悬念或反常词），标记连续至少 30 句未命中冲突或转折词的段落，每 50 句做一次小结。
-- **长度和重复**包括按每秒 3.19 个非空白字符粗估的时长、超过 45 字的长句、重复的四字短语和相同的句首两字。用 `--help` 查看可调阈值及其他参数。
+- **长度和重复**包括按实测有效语速每秒 4.96 个非空白字符粗估的时长、超过 45 字的长句、重复的四字短语和相同的句首两字。该语速已含句间停顿，仍计入标点，不额外叠加停顿；可用 `--chars-per-second` 覆盖。用 `--help` 查看可调阈值及其他参数。
 
 启发式规则可能误判或漏判，不能代替文学判断。例如，样例第 10–40 句都未命中冲突或转折词，但第 36 句已经写到浮灯漂向黑礁。中英文报告都使用中文词表。
 
@@ -55,9 +55,30 @@ work_ep01/tts/shot_001.mp3
 ep01-final.mp4
 ```
 
-- **旁白估时**读取 UTF-8 JSON 数组。每项包含唯一正整数 shot 和字符串 narration，可用 dur_est 指定计划秒数，用 `"kind": "title"` 标注无声标题卡。至少提供一条可与脚本配对的 MP3。工具用各集可配对的字母、汉字及数字计数和配音时长做线性回归，拟合不合适时用总字数除以总秒数。已有配音的目标集也参与校准。请保持音色和语速一致。默认目标为 140 秒，转场需另留时间。
+- **旁白估时**读取 UTF-8 JSON 数组。每项包含唯一正整数 shot 和字符串 narration，可用 dur_est 指定计划秒数，用 `"kind": "title"` 标注无声标题卡，用可选的 `speaker` 字符串标注说话人以供合并建议使用。默认 `--caliber auto` 至少需要一条可与脚本配对的 MP3。工具用各集可配对的字母、汉字及数字计数和配音时长做线性回归，拟合不合适时用总字数除以总秒数。已有配音的目标集也参与校准。请保持音色和语速一致。下述实测预设无需媒体文件。默认目标为 140 秒，转场需另留时间。
 - **字幕检查**需要分镜、ASS、tts 目录和参考 MP4，可使用粗剪版。Dialogue 的 Name 填 shot1、shot2 等。检查重叠、空档、分镜覆盖、每秒超过六字的字幕及片尾时差。逐镜字幕显示区间并集时长与配音时长相差超过 0.8 秒警告，超过 1.5 秒失败。时长一致仍需人工检查口型同步。
 - **成片质检**对自己的导出文件运行 `python3 tools/video_qc.py final.mp4`。检查音视频流、1080×1920、24 fps、−14 LUFS、真峰值、黑场、静音和冻结。完全落在开头七秒或结尾两秒的黑场和静音豁免。请查看 8×5 的 contact40.jpg 并回听异常段。
+
+## 实测旁白与字幕显示规划
+
+`--caliber measured` 使用每秒 5.7 字、每句另加 0.25 秒停顿的口径，依据一个匿名标为 `reference-voice` 的音色配置的 TTS 输出实测。它是规划预设，不保证适用于其他音色或每个具体句子；无需 ffprobe，也不探测媒体。集数 JSON 中每条旁白视为一句。纯 UTF-8 剧本使用 `--script-file`，须同时指定实测口径，一句一行，支持可选编号与 `【说话人】` 标签。跳过标题和元信息列表项，读到正文后的下一个 `## ` 标题即停止。集数仍须提供，作为报告标识。
+
+```sh
+python3 tools/narration_estimate.py 2 --base examples --caliber measured --out reports/measured
+python3 tools/narration_estimate.py 1 --script-file script.txt --caliber measured --merge-short-threshold 9 --merge-max-chars 24 --out reports/script-timing
+```
+
+实测口径计入标点，不计空白、说话人标签、无声标题卡和无旁白行。一行或一条记录就是一句，不按行内标点自动拆句。自动校准保留原有的字母、汉字和数字计数。每份成功报告均附独立的实测口径显示时长表，即使整集估时采用自动校准。
+
+| 表字段 | 含义 |
+|---|---|
+| `speech_s` | 字数 / 5.7，不含停顿。 |
+| `predicted_cps` | 字数 / 发声秒数，固定为 5.7。 |
+| `min_display_s` | 字数 / 6。 |
+| `recommended_display_s` | `max(speech_s + 0.25, min_display_s)`。 |
+| `headroom_s` | `speech_s - min_display_s`，不含停顿。 |
+
+序号、说话人、原文、字数及上述字段写入 `report.json` 的 `min_display_table`、独立的 `min_display.json` 和 `min_display.csv`，并在 Markdown 中成表展示。`merge_suggestions` 为连续同说话人短句提供合并建议：默认单句不超过 9 字、每组不超过 24 字，两项均可配置为正整数。未标注说话人的句子视为同一旁白角色；说话人变化、长句和无声行会断组。建议包含合并文本、字数、时长和理由，组时长保留原句各自的停顿。绝不自动改稿，人工修改后应重新估时；固定语速无法预测逐句 TTS 的实际波动。
 
 ## 视频质检阈值
 
@@ -83,10 +104,14 @@ python3 tools/episode_qc_gate.py examples/ep01-final.mp4 --images examples/still
 
 - **音频削波**统计所有声道中绝对值 ≥0.999 的解码 PCM 样本。有削波即警告，占比 ≥0.01%（`--clip-percent`）或任一声道连续削波 ≥10 毫秒（`--clip-ms`）则失败。
 - **重复图与画面**检查 `--images` 目录。SHA-256 相同或 64 位 dHash 汉明距离 ≤5 位（`--dup-threshold`）则警告。视频比对跳过相邻采样帧，实际间隔须超过 6 秒（`--dup-min-gap`）。纯色背景和有意回切也可能命中，按 `checks.images.value.pairs` 和 `checks.frames.value.pairs` 的文件名或时间戳复核。
-- **字幕烧录**从画面顶部向下取高度的 78% 至 90%（`--subtitle-band 0.78,0.90`），最多检查 20 处。若至少 0.5% 的像素在 3×3 邻域中灰度极差 ≥80，则疑似有字幕。全部未检出时警告，指定 `--expect-subtitles` 时失败。高对比边缘可能误报，请复核 `subtitle-strip.jpg`。可用 `--subtitle-text lines.txt` 提供 UTF-8 字幕，每行一条。Tesseract（eng 或 chi_sim）识别后忽略大小写、空白和标点，与任一行匹配即可，失配则警告。未安装时跳过 OCR，无法据此判断同步。
+- **字幕烧录**从画面顶部向下取高度的 78% 至 90%（`--subtitle-band 0.78,0.90`）。指定 `--subtitle-timeline captions.ass`（或 `.srt`）后，在每条字幕显示区间中点独立抽帧，`checks.subtitles.value` 标注 `sampling_mode=timeline` 和 `cue_count`；不提供时间轴则均匀选取最多 20 帧，标注 `sampling_mode=uniform`。若至少 0.5% 的像素在 3×3 邻域中灰度极差 ≥80，则疑似有字幕。存在性判断与 `subtitle-strip.jpg` 均使用原始裁图。全部未检出时警告，指定 `--expect-subtitles` 时失败。高对比边缘可能误报。`--subtitle-text lines.txt` 另行提供 UTF-8 预期字幕，每行一条；时间轴不会替代该文本。送入 Tesseract（eng 或 chi_sim）前才进行 3 倍 Lanczos 放大、灰度化、阈值 230 反相二值化和四边 20 像素白色留边，OCR 结果记录 `ocr_preprocess=upscale3x-lanczos+gray+threshold230-invert+pad20`。匹配规则保持不变：忽略大小写、空白和标点后须与任一预期行完全相同。失配则警告，未安装 Tesseract 时跳过 OCR。此检查不能证明同步，也不保证识别准确。
 - **封面安全区**要求尺寸与 `--expected-width`、`--expected-height` 一致。对照 `grid-preview.jpg` 的居中 3:4 裁切和 `safe-area.jpg` 的框线，人工确认标题完整。
 
-附加视频检查默认每 2 秒抽一帧（`--frame-interval`），最多 600 帧（`--max-frames`）。抽帧与连续削波统计均从片头开始，范围取片长、`--sample-seconds`、间隔乘帧数上限、一小时中的最小值。
+重复画面检查默认每 2 秒抽一帧（`--frame-interval`），最多 600 帧（`--max-frames`）。均匀抽帧与连续削波统计均从片头开始，范围取片长、`--sample-seconds`、间隔乘帧数上限、一小时中的最小值。时间轴字幕采样不受这些限制，每条均检查，`time_s` 为请求抽帧的中点时间。时间轴无效或某条字幕无法抽取画面时失败，不会静默改为均匀抽帧。
+
+```sh
+python3 tools/episode_qc_gate.py final.mp4 --subtitle-timeline captions.ass --subtitle-text lines.txt --expect-subtitles --out reports/gate
+```
 
 ## 图片缺陷筛查
 
