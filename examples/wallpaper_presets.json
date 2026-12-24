@@ -1,0 +1,11 @@
+{
+  "example-1080p": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 24,
+    "duration": 6,
+    "codec": "h264",
+    "bitrate_min": 1000000,
+    "bitrate_max": 3000000
+  }
+}

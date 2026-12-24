@@ -4,9 +4,9 @@
 
 [简体中文](README.zh-CN.md)
 
-Eight local tools for AI-generated vertical short dramas and motion comics (manhua). Review scripts, estimate narration time, screen stills, check subtitles, inspect the final video and cover, analyze reference videos and smoke-test reviewed local tools.
+Nine local tools for AI-generated vertical short dramas and motion comics (manhua). Review scripts, estimate narration time, screen stills, check subtitles, inspect the final video and cover, analyze reference videos, smoke-test reviewed local tools and quality-check interactive wallpapers.
 
-Version 0.6.0 was released on 2026-12-23. See [release notes](V06-CANDIDATE.md).
+Version 0.7.0 was released on 2026-12-25. See [release notes](V07-CANDIDATE.md).
 
 Built for and used in a real AI short-drama production pipeline publishing finished episodes; extracted and generalized for public use.
 
@@ -186,6 +186,49 @@ Commands are never inferred from registry descriptions or README examples. Shell
 The current Python interpreter runs each entry in isolation. An audit hook blocks sockets, child processes and writes outside a dedicated temporary directory; tests may write synthetic fixtures there. This is additional protection for reviewed code, not an operating-system security sandbox, and cannot contain every native-extension system call. Tests needing subprocesses, including FFmpeg, are unsuitable for this runner. Inputs and the whitelist remain unchanged; safety attempts produce SKIP with evidence in the report.
 
 `report.md` and `report.json` go to `--out` (default `reports/tool-regression`). PASS means a nonempty help entry exited 0, or unittest reported a positive test count and OK. FAIL covers errors, empty output/tests and timeouts; SKIP includes absent, unreviewed or blocked entries. Read coverage and SKIP reasons: exit 0 means no FAIL, not that everything was tested. Exit 1 means failures, 2 means configuration/report errors, and 3 means a usage-limit message stopped this and subsequent checks. Output retains bounded diagnostic tails; help success does not prove business logic works.
+
+## Interactive wallpaper gate (v0.7)
+
+Version 0.7 adds a ninth tool alongside the released v0.6 set: the [wallpaper gate](tools/wallpaper_gate.py), an offline quality gate for interactive/live wallpaper videos; see [release notes](V07-CANDIDATE.md). It needs only Python 3.10+ standard library and ffmpeg/ffprobe on PATH, with FFmpeg support for `-fps_mode`. Its reports and diagnostics are in English.
+
+```sh
+python3 tools/wallpaper_gate.py static.png loop.mp4 --preset example-1080p --out reports/wallpaper
+python3 tools/wallpaper_gate.py static.png loop.mp4 --width 1080 --height 1920 --fps 24 --duration 6 --codec h264 --bitrate 2000000 --clock-ratio 0.42 --out reports/wallpaper
+```
+
+Supply your own static PNG and video. The [example preset file](examples/wallpaper_presets.json) contains only synthetic settings, not delivery requirements. Use `--presets-file presets.json --preset example-1080p` to load another file with this format:
+
+```json
+{
+  "example-1080p": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 24,
+    "duration": 6,
+    "codec": "h264",
+    "bitrate_min": 1000000,
+    "bitrate_max": 3000000
+  }
+}
+```
+
+Optional `--config settings.json` accepts `{"expected":{"fps":24,"bitrate":2000000},"clock_ratio":0.42}`. Expectation priority is CLI > config `expected` > preset, field by field. Config supports width, height, fps, duration, codec and a single bitrate; ranges come from presets. A single config/CLI bitrate replaces the preset range. `--clock-ratio` overrides config, defaults to 0.42 and must be in (0, 1]. Duration is seconds; bitrate is video-stream bits/s, never total container bitrate. Unknown fields, invalid values and unknown preset names are rejected.
+
+- **Loop seamlessness:** normalized RGB mean absolute error (MAE) between the first and actual last decoded frames. Decode to EOF; fewer than two frames fails.
+- **Clock area cleanliness:** inspect the top fraction of the static PNG and every video frame. Measure grayscale standard deviation / 255 and the fraction of horizontal/vertical neighboring pixels differing by more than 20 gray levels. Report video maxima and zero-based peak frame indices; grade the worst static/video values.
+- **Video specs:** width, height and codec must match exactly. Numeric PASS tolerances are max(0.01, 0.1% of target) for fps, max(0.05 s, one frame) for duration, and 10% for a single bitrate; WARN extends to twice each tolerance. Duration uses expected fps, else measured fps, else 24. A bitrate range passes inclusively; WARN extends to twice the half-range from its midpoint. Missing expectations WARN; unavailable expected measurements FAIL.
+- **Static/video match:** normalized RGB MAE between the static PNG and first video frame.
+
+| Metric | PASS maximum | WARN maximum |
+|---|---:|---:|
+| Loop RGB MAE | 0.02 | 0.06 |
+| Static/video RGB MAE | 0.04 | 0.12 |
+| Clock edge density | 0.03 | 0.10 |
+| Clock grayscale standard deviation / 255 | 0.08 | 0.18 |
+
+Boundaries are inclusive; higher values FAIL. Each check and the overall grade use the worst component. Analysis stretches inputs to 256×256 RGB: FFmpeg Lanczos for the PNG and FFmpeg's default scaler for video, with encoded orientation and no autorotation. PNG alpha is discarded. Grayscale uses rounded 0.299R + 0.587G + 0.114B; the top crop has at least two rows. These heuristics can hide small details and do not guarantee smooth motion across the loop boundary, clock readability or compatibility with any particular player. Audio is ignored. Frames are streamed with bounded image memory; runtime grows with video length.
+
+`--out` accepts any writable directory (default `reports/wallpaper-gate`). Temporary decoder diagnostics use system temp, so the installation directory can be read-only. Reruns replace `report.json` and `report.md`; reports include input paths, expectations, thresholds, metrics and errors. Inputs are read-only and report targets cannot overwrite them. Missing dependencies or invalid media produce FAIL reports for affected checks. Exit codes: **0** PASS/WARN, **1** any FAIL, **2** invalid arguments/configuration or output errors.
 
 ## Reports
 

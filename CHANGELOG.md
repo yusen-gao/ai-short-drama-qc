@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.0 (2026-12-25)
+
+- Add an offline interactive/live wallpaper gate for loop endpoint MAE, clock-area detail, video specifications including bitrate ranges, and static/first-frame matching. Runtime uses only Python standard library and ffmpeg/ffprobe.
+- Add synthetic example presets, CLI/config overrides, JSON/Markdown reports in arbitrary writable directories and system-temp decoder diagnostics.
+- Add synthetic regression tests and bilingual usage documentation. See [release notes](V07-CANDIDATE.md) for validation results and scope.
+
 ## 0.6.0 (2026-12-23)
 
 - Add ASS/SRT cue-midpoint sampling to the episode gate with timeline/uniform sampling metadata. Preprocess OCR crops with 3× Lanczos upscaling, grayscale, inverted threshold 230 and 20-pixel white padding; preserve original-frame presence detection and existing normalized exact matching.

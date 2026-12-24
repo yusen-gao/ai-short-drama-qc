@@ -4,9 +4,9 @@
 
 [English](README.md)
 
-面向 AI 竖屏短剧和动态漫的八个本地工具，覆盖剧本体检、旁白估时、图片筛查、字幕核对、成片与整集检查、参考视频分析和本地工具离线回归。
+面向 AI 竖屏短剧和动态漫的九个本地工具，覆盖剧本体检、旁白估时、图片筛查、字幕核对、成片与整集检查、参考视频分析、本地工具离线回归和交互式壁纸质量检查。
 
-0.6.0 已于 2026-12-23 正式发布。详见[发布说明](V06-CANDIDATE.md)。
+0.7.0 已于 2026-12-25 正式发布。详见[发布说明](V07-CANDIDATE.md)。
 
 本工具为实际发布成片的 AI 短剧制作流程开发并投入使用，现提取并通用化，供公众使用。
 
@@ -186,6 +186,49 @@ python3 tools/tool_regression.py --tools-dir ./local-tools --registry registry.j
 每项使用当前 Python 解释器的隔离模式执行。审计钩子拦截 socket、子进程和专用临时目录外的写入；测试可在该临时目录生成合成夹具。这是对已审查代码的附加防护，并非操作系统安全沙箱，也不能拦截原生扩展的所有系统调用。需要启动子进程（包括 FFmpeg）的测试不适合此运行器。输入及白名单保持不变，副作用尝试记为 SKIP 并保留证据。
 
 `report.md` 和 `report.json` 写入 `--out`（默认 `reports/tool-regression`）。PASS 表示帮助非空且退出码为 0，或 unittest 报告正数测试数和 OK；FAIL 包括错误、空帮助、测试空跑和超时；SKIP 包括缺失、未审查或被拦截的条目。须查看覆盖情况与 SKIP 原因：退出码 0 只代表没有 FAIL，不代表全部测试过。退出码 1 表示存在失败，2 表示配置或报告错误，3 表示检测到额度提示而停止当前及后续执行。诊断仅保留有限长度的输出尾部，帮助通过不代表业务逻辑正确。
+
+## 交互式壁纸质检门（v0.7）
+
+v0.7 在已发布的八个工具之外新增第九个工具：[壁纸质检门](tools/wallpaper_gate.py)，用于交互式／动态壁纸视频的离线质量检查，详见[发布说明](V07-CANDIDATE.md)。运行仅需 Python 3.10+ 标准库和 PATH 中的 ffmpeg/ffprobe；FFmpeg 须支持 `-fps_mode`。本工具报告与诊断为英文。
+
+```sh
+python3 tools/wallpaper_gate.py static.png loop.mp4 --preset example-1080p --out reports/wallpaper
+python3 tools/wallpaper_gate.py static.png loop.mp4 --width 1080 --height 1920 --fps 24 --duration 6 --codec h264 --bitrate 2000000 --clock-ratio 0.42 --out reports/wallpaper
+```
+
+输入为自行提供的静态 PNG 和视频。[示例预设](examples/wallpaper_presets.json)仅含合成参数，不代表交付标准。可用 `--presets-file presets.json --preset example-1080p` 读取自定义文件，格式如下：
+
+```json
+{
+  "example-1080p": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 24,
+    "duration": 6,
+    "codec": "h264",
+    "bitrate_min": 1000000,
+    "bitrate_max": 3000000
+  }
+}
+```
+
+`--config settings.json` 接受 `{"expected":{"fps":24,"bitrate":2000000},"clock_ratio":0.42}`。期望值逐字段按 CLI > 配置 `expected` > 预设覆盖。配置支持 width、height、fps、duration、codec 和单值 bitrate；区间仅通过预设提供。配置或 CLI 的单值 bitrate 替代预设区间。`--clock-ratio` 覆盖配置，默认 0.42，取值须在 (0, 1]。时长单位为秒，码率为视频流 bits/s，不使用容器总码率。未知字段、非法值和未知预设名均被拒绝。
+
+- **循环接缝：**比较首帧与实际解码末帧的归一化 RGB 平均绝对误差（MAE）。解码直到文件结束；少于两帧判 FAIL。
+- **时钟区域洁净度：**检查静态图和每一帧视频顶部指定比例的区域，计算灰度标准差 / 255，以及水平、垂直相邻像素灰度差大于 20 的比例。报告视频最大值和从 0 开始的峰值帧索引；按静态图与视频的最差值评分。
+- **视频规格：**宽、高、编码须完全一致。帧率 PASS 容差为 max(0.01, 目标值的 0.1%)，时长为 max(0.05 秒, 一帧时长)，单值码率为目标值的 10%；WARN 延伸至两倍容差。时长依次使用期望帧率、实测帧率、24 fps。码率区间含端点为 PASS；以区间中点为中心，WARN 延伸至两倍半区间宽度。未提供期望值记 WARN；无法取得已要求的实测值记 FAIL。
+- **静态图与视频匹配：**比较静态 PNG 和视频首帧的归一化 RGB MAE。
+
+| 指标 | PASS 上限 | WARN 上限 |
+|---|---:|---:|
+| 循环 RGB MAE | 0.02 | 0.06 |
+| 静态图／视频 RGB MAE | 0.04 | 0.12 |
+| 时钟区域边缘密度 | 0.03 | 0.10 |
+| 时钟区域灰度标准差 / 255 | 0.08 | 0.18 |
+
+上限均含边界，超过 WARN 上限判 FAIL。单项与总评均取最差等级。输入拉伸至 256×256 RGB；PNG 使用 FFmpeg Lanczos，视频使用 FFmpeg 默认缩放器，按编码方向分析，不自动旋转。PNG 丢弃透明通道。灰度按 0.299R + 0.587G + 0.114B 四舍五入计算，顶部裁剪至少两行。这些启发式指标可能忽略细节，不能保证接缝运动连续、时钟可读或适配特定播放器。忽略音频。逐帧处理保持有界图像内存，耗时随视频长度增长。
+
+`--out` 可指定任意可写目录，默认 `reports/wallpaper-gate`。解码诊断临时文件使用系统临时目录，工具安装目录可为只读。重复运行替换 `report.json` 和 `report.md`，其中包含输入路径、期望值、阈值、实测值和错误。输入保持只读，报告不得覆盖输入。缺失依赖或无效媒体使相关检查生成 FAIL 报告。退出码：**0** 为 PASS/WARN，**1** 为存在 FAIL，**2** 为参数、配置或报告写入错误。
 
 ## 报告
 
