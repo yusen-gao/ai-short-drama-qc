@@ -4,15 +4,15 @@
 
 [English](README.md)
 
-面向 AI 竖屏短剧和动态漫的十个本地工具，覆盖剧本体检、剧本合规机检、旁白估时、图片筛查、字幕核对、成片与整集检查、参考视频分析、本地工具离线回归和交互式壁纸质量检查。
+面向 AI 竖屏短剧和动态漫的十一个本地工具，覆盖剧本体检、剧本合规机检、旁白估时、图片筛查、字幕核对、成片与整集检查、参考视频分析、本地技能静态审计、本地工具离线回归和交互式壁纸质量检查。
 
-0.8.0 为[候选版本](V08-CANDIDATE.md)，尚未发布。最新正式版为 [0.7.0](V07-CANDIDATE.md)（2026-12-25）。
+0.9.0 为[候选版本](V09-CANDIDATE.md)，尚未发布。最新正式版为 0.8.0（2026-12-26）。
 
 本工具为实际发布成片的 AI 短剧制作流程开发并投入使用，现提取并通用化，供公众使用。
 
 ## 快速开始
 
-在仓库根目录使用 Python 3.10+。剧本体检、剧本合规机检、实测预设旁白估时和离线回归只需标准库。旁白自动校准和字幕检查需要 PATH 中的 ffprobe，成片质检和整集质检门还需要带 drawtext 的 ffmpeg。参考视频分析需要 ffmpeg/ffprobe。图片筛查、整集质检门和参考视频分析需要 Pillow，可在虚拟环境中用以下第一条命令安装。离线回归需要支持进程组和信号的 Linux/POSIX 环境。
+在仓库根目录使用 Python 3.10+。剧本体检、剧本合规机检、实测预设旁白估时、技能静态审计和离线回归只需标准库。旁白自动校准和字幕检查需要 PATH 中的 ffprobe，成片质检和整集质检门还需要带 drawtext 的 ffmpeg。参考视频分析需要 ffmpeg/ffprobe。图片筛查、整集质检门和参考视频分析需要 Pillow，可在虚拟环境中用以下第一条命令安装。离线回归需要支持进程组和信号的 Linux/POSIX 环境。
 
 ```sh
 python3 -m pip install ".[images]"
@@ -25,6 +25,7 @@ python3 tools/image_defect_screen.py --help
 python3 tools/benchmark_deconstruct.py --help
 python3 tools/tool_regression.py --help
 python3 tools/compliance_check.py --help
+python3 tools/audit.py --help
 ```
 
 样例全部为合成数据。第一集用两段纯音和三秒蓝屏模拟时长，第二集只有脚本。第二集预计约 1.38 秒，第一集字幕应通过。蓝屏视频尺寸小且没有音轨，无法通过成片质检。
@@ -231,7 +232,7 @@ python3 tools/wallpaper_gate.py static.png loop.mp4 --width 1080 --height 1920 -
 
 `--out` 可指定任意可写目录，默认 `reports/wallpaper-gate`。解码诊断临时文件使用系统临时目录，工具安装目录可为只读。重复运行替换 `report.json` 和 `report.md`，其中包含输入路径、期望值、阈值、实测值和错误。输入保持只读，报告不得覆盖输入。缺失依赖或无效媒体使相关检查生成 FAIL 报告。退出码：**0** 为 PASS/WARN，**1** 为存在 FAIL，**2** 为参数、配置或报告写入错误。
 
-## 剧本合规机检（v0.8 候选版）
+## 剧本合规机检（v0.8）
 
 [剧本合规机检](tools/compliance_check.py)仅用 Python 标准库离线扫描 UTF-8 中文剧本（`.txt` 或 `.md`）。[默认词库](tools/lexicon.json)共 118 条，覆盖涉未成年、低俗色情暗示、拜金炫富、暴力血腥与以暴制暴、封建迷信、违法犯罪美化和危险行为模仿风险。可用 `--lexicon custom.json` 完整替换默认词库。
 
@@ -242,6 +243,17 @@ python3 tools/compliance_check.py examples/compliance_demo.txt --out reports/com
 [合成示例](examples/compliance_demo.txt)写出两份报告后返回 **1**。第 2 行虽是反问，仍命中一条 high。第 3 行劝人别炫富，命中一条 low。机检只报疑似命中，需人工复核，不下违规结论。换一种说法也可能漏检。
 
 按行原样匹配，同一词条每行只计一次，不同词条即使重叠也分别计数。必填的 `--out` 指定输出目录，重复运行会覆盖 `report.md` 和 `report.json`。报告含输入路径、分类与分级计数、行号、原文摘录（每行前 100 个字符）和中文复核依据，请妥善保管。无 high 命中返回 **0**，至少一条 high 命中返回 **1**，参数、文件、编码或词库错误返回 **2**。
+
+## 本地技能静态审计（v0.9 候选版）
+
+[审计工具](tools/audit.py)离线读取本地技能或仓库目录，不执行其中的代码。它按行标记可能的联网外传、读凭证、下载执行、无限循环或长驻、改系统设置行为，并识别许可证。
+
+```sh
+python3 tools/audit.py examples/audit/toxic/pipe --out reports/audit/pipe
+python3 tools/audit.py examples/audit/clean --out reports/audit/clean
+```
+
+第一个合成示例在第 2 行命中一条下载执行高危，第二个示例零命中。两次成功运行均返回 **0**。自动化检查请读取 `report.json` 的 `counts["高"]`。输出目录默认为 `audit-out`，请放在扫描目录外。重复运行会替换 `report.md` 和 `report.json`。报告含文件清单、行号和完整命中行，请妥善保管。静态匹配会误报或漏报，运行代码前仍需人工复核。
 
 ## 报告
 

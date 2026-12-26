@@ -4,15 +4,15 @@
 
 [简体中文](README.zh-CN.md)
 
-Ten local tools for AI-generated vertical short dramas and motion comics (manhua). Review scripts, flag phrases for compliance review, estimate narration time, screen stills, check subtitles, inspect the final video and cover, analyze reference videos, smoke-test reviewed local tools and quality-check interactive wallpapers.
+Eleven local tools for AI-generated vertical short dramas and motion comics (manhua). Review scripts, flag phrases for compliance review, estimate narration time, screen stills, check subtitles, inspect the final video and cover, analyze reference videos, audit local skills, smoke-test reviewed local tools and quality-check interactive wallpapers.
 
-Version 0.8.0 is an [unreleased candidate](V08-CANDIDATE.md). The latest release is [0.7.0](V07-CANDIDATE.md) (2026-12-25).
+Version 0.9.0 is an [unreleased candidate](V09-CANDIDATE.md). The latest release is 0.8.0 (2026-12-26).
 
 Built for and used in a real AI short-drama production pipeline publishing finished episodes; extracted and generalized for public use.
 
 ## Quick start
 
-Run from the repository root with Python 3.10+. Script Doctor, the compliance check, measured narration estimates and the smoke runner use only the standard library. Automatic narration calibration and subtitle checks need ffprobe on PATH. Video QC and the episode gate also need ffmpeg with drawtext. Reference analysis needs ffmpeg/ffprobe. For the gate, image screening and reference analysis, install Pillow with the first command in a virtual environment. The smoke runner requires Linux/POSIX process groups and signals.
+Run from the repository root with Python 3.10+. Script Doctor, the compliance check, the skill auditor, measured narration estimates and the smoke runner use only the standard library. Automatic narration calibration and subtitle checks need ffprobe on PATH. Video QC and the episode gate also need ffmpeg with drawtext. Reference analysis needs ffmpeg/ffprobe. For the gate, image screening and reference analysis, install Pillow with the first command in a virtual environment. The smoke runner requires Linux/POSIX process groups and signals.
 
 ```sh
 python3 -m pip install ".[images]"
@@ -25,6 +25,7 @@ python3 tools/image_defect_screen.py --help
 python3 tools/benchmark_deconstruct.py --help
 python3 tools/tool_regression.py --help
 python3 tools/compliance_check.py --help
+python3 tools/audit.py --help
 ```
 
 Everything in examples is synthetic. Episode 1 pairs two tones with a three-second blue placeholder for timing tests. Episode 2 has only a script. Expect about 1.38 seconds for episode 2 and PASS for episode 1 subtitles. The tiny silent video will fail delivery checks.
@@ -231,7 +232,7 @@ Boundaries are inclusive; higher values FAIL. Each check and the overall grade u
 
 `--out` accepts any writable directory (default `reports/wallpaper-gate`). Temporary decoder diagnostics use system temp, so the installation directory can be read-only. Reruns replace `report.json` and `report.md`; reports include input paths, expectations, thresholds, metrics and errors. Inputs are read-only and report targets cannot overwrite them. Missing dependencies or invalid media produce FAIL reports for affected checks. Exit codes: **0** PASS/WARN, **1** any FAIL, **2** invalid arguments/configuration or output errors.
 
-## Script compliance check (v0.8 candidate)
+## Script compliance check (v0.8)
 
 The [compliance check](tools/compliance_check.py) scans UTF-8 Chinese scripts (`.txt` or `.md`) offline using only the Python standard library. Its [118 phrases](tools/lexicon.json) cover minors, sexual innuendo, wealth worship, violence, superstition, crime and dangerous imitation. Use `--lexicon custom.json` to replace the default list.
 
@@ -242,6 +243,17 @@ python3 tools/compliance_check.py examples/compliance_demo.txt --out reports/com
 The [synthetic example](examples/compliance_demo.txt) exits **1** after writing both reports. Line 2 asks a question but still matches a high-priority phrase. Line 3 discourages showing off wealth and matches a low-priority phrase. Check each match in context. Literal matching can miss other wording.
 
 Each phrase counts once per line, even if repeated. Distinct overlapping phrases count separately. The tool writes or replaces `report.md` and `report.json` in the required `--out` directory. Reports include the input path, counts by category and priority, line numbers, excerpts (first 100 characters) and a Chinese review note citing the basis for each hit. Keep reports private. Exit **0** means no high hits, **1** means at least one high hit and **2** indicates an argument, file, encoding or lexicon error.
+
+## Local skill auditor (v0.9 candidate)
+
+The [auditor](tools/audit.py) reads a local skill or repository directory offline without running its code. It flags possible uploads, credential reads, downloaded code execution, persistent loops and system changes. It also checks for a license.
+
+```sh
+python3 tools/audit.py examples/audit/toxic/pipe --out reports/audit/pipe
+python3 tools/audit.py examples/audit/clean --out reports/audit/clean
+```
+
+The first synthetic example flags one high-risk download pipeline on line 2. The second has no findings. Both successful runs exit **0**. For automation, read `counts["高"]` in `report.json`. Keep the output directory (default `audit-out`) outside the scanned tree. Reruns replace `report.md` and `report.json`. Keep reports private because they include the file inventory, line numbers and full matching lines. Review the code before running it. Static matches can miss risks or flag harmless text.
 
 ## Reports
 
